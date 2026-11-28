@@ -25,22 +25,34 @@ the app's data, so changes show up live in the editor. See
   an album.
 * **Editor.**
   * Photo column with sorting by file name, file creation date, file
-    modification date, date taken or import date, and All / Unused / Used
-    filters. Photos placed in the book are greyed out and get their full
-    opacity back when removed from the pages.
+    modification date, date taken or import date (date sorts are broken up
+    by year and month headings), and All / Unused / Used filters. Photos
+    placed in the book are greyed out and get their full opacity back when
+    removed from the pages.
+  * Resizable photo column and spread navigator (drag the borders; widths
+    are remembered).
   * Drag photos (mouse or touch) onto a template space, or onto empty paper to
     create a new frame.
-  * Template spaces can be moved, resized (with snapping to page edges,
-    margins, the gutter and other frames) and rotated, with or without a
-    photo.
+  * Template spaces and text boxes can be moved, resized and rotated, with
+    or without a photo. While dragging, items snap gently to page edges,
+    centres, margins, the gutter and other items, and the line they snap to
+    shows briefly as a dashed guide.
+  * Text boxes with five bundled open-licence fonts, bold/italic, size,
+    colour, alignment and line spacing. Double-click to edit in place;
+    corner handles scale the text, side handles change the wrap width. The
+    fonts are embedded in the PDFs and lines break exactly as on screen.
   * Double-click a frame to open its **mask**: pan the photo, zoom, rotate it
     (fine and 90° steps) and drag the mask boundaries while the photo stays
     put.
   * Layout templates for single pages and whole spreads; changing a layout
-    carries the existing photos over. Background colours, autofill, low-
+    carries the existing photos over. The layout dialog sets the edge margin
+    and gap between photos, which are remembered as your default. Background colours, autofill, low-
     resolution warnings, safe-area and trim guides, undo/redo.
   * Spread navigator: jump to a spread, add (with a template), duplicate,
-    delete, and drag to reorder. Page numbering follows real books: page 1 is
+    delete, and drag to reorder. The grid button opens a full-screen view
+    where spreads are dragged by their edge and single pages by the page
+    itself.
+  * Backgrounds per spread or per page. Page numbering follows real books: page 1 is
     a right-hand page and the last page is a left-hand page.
 * **Output** (upper right): Blurb cover/paper choice with live cover and spine
   dimensions and page-count checks; DIY imposition, sheets per signature,
@@ -129,7 +141,10 @@ server can work at the same time.
 
 * Blurb PDFs are tagged PDF/X-3:2002 with an sRGB output intent but have not
   yet been through Blurb's upload preflight. Layflat papers are not supported.
-* No text frames yet (captions, titles).
+* Text is set without kerning or ligatures (so the editor and the PDF
+  agree exactly) and supports the five bundled font families.
+* When a single page is moved, a photo that crossed the gutter goes with the
+  page holding its centre and is fitted to that page.
 * DIY signatures are saddle-nested per signature; creep compensation is not
   implemented.
 * HEIC import requires macOS (`sips`).

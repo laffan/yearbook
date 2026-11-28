@@ -181,6 +181,7 @@ fn project_summary(api: &Api, project_id: &str) -> Result<Value> {
             "rotation": f.rotation,
             "photo": photo_name(&f.photo_id),
             "zoom": f.crop.zoom, "offsetX": f.crop.x, "offsetY": f.crop.y, "imageRotation": f.crop.rotation,
+            "text": f.text,
         })
     };
     let spreads: Vec<Value> = project
@@ -194,6 +195,8 @@ fn project_summary(api: &Api, project_id: &str) -> Result<Value> {
                 "leftPage": layout::page_number(n, i, Side::Left),
                 "rightPage": layout::page_number(n, i, Side::Right),
                 "background": s.background,
+                "backgroundLeft": s.background_left,
+                "backgroundRight": s.background_right,
                 "frames": s.frames.iter().enumerate().map(|(j, f)| frame_json(j, f)).collect::<Vec<_>>(),
             })
         })
@@ -451,7 +454,45 @@ fn call_tool(api: &Api, name: &str, a: &Value) -> Result<Vec<Value>> {
         }
         "set_background" => {
             let pid = str_arg(a, "project_id")?;
-            Ok(vec![json_text(&ops(api, &pid, json!([{"op": "setBackground", "spreadId": str_arg(a, "spread_id")?, "color": opt_str(a, "color")}]))?)])
+            let mut op = json!({"op": "setBackground", "spreadId": str_arg(a, "spread_id")?, "color": opt_str(a, "color")});
+            if let Some(side) = opt_str(a, "side") {
+                op["side"] = json!(side);
+            }
+            Ok(vec![json_text(&ops(api, &pid, json!([op]))?)])
+        }
+        "list_fonts" => {
+            let v = api.call("fonts.list", json!({}))?;
+            Ok(vec![json_text(&v["families"])])
+        }
+        "add_text" => {
+            let pid = str_arg(a, "project_id")?;
+            let sid = str_arg(a, "spread_id")?;
+            let project = api.store.load_project(&pid)?;
+            let (x, y, w, h) = to_spread_rect(&project, &sid, a)?;
+            let (Some(x), Some(y), Some(w), Some(h)) = (x, y, w, h) else {
+                return Err(Error::invalid("x, y, w and h are required"));
+            };
+            let mut op = json!({"op": "addText", "spreadId": sid, "x": x, "y": y, "w": w, "h": h, "text": str_arg(a, "text")?});
+            copy_text_style(a, &mut op);
+            if let Some(r) = a.get("rotation") {
+                op["rotation"] = r.clone();
+            }
+            Ok(vec![json_text(&ops(api, &pid, json!([op]))?)])
+        }
+        "update_text" => {
+            let pid = str_arg(a, "project_id")?;
+            let mut op = json!({"op": "updateText", "frameId": str_arg(a, "frame_id")?});
+            if let Some(t) = opt_str(a, "text") {
+                op["text"] = json!(t);
+            }
+            copy_text_style(a, &mut op);
+            Ok(vec![json_text(&ops(api, &pid, json!([op]))?)])
+        }
+        "move_page" => {
+            let pid = str_arg(a, "project_id")?;
+            let from = a.get("from").and_then(|v| v.as_u64()).ok_or_else(|| Error::invalid("`from` is required"))?;
+            let to = a.get("to").and_then(|v| v.as_u64()).ok_or_else(|| Error::invalid("`to` is required"))?;
+            Ok(vec![json_text(&ops(api, &pid, json!([{"op": "movePage", "from": from, "to": to}]))?)])
         }
         "autofill" => {
             let pid = str_arg(a, "project_id")?;
@@ -508,8 +549,35 @@ fn call_tool(api: &Api, name: &str, a: &Value) -> Result<Vec<Value>> {
     }
 }
 
+fn copy_text_style(a: &Value, op: &mut Value) {
+    for (k, rk) in [("font", "font"), ("bold", "bold"), ("italic", "italic"), ("size", "size"), ("color", "color"), ("align", "align"), ("line_height", "lineHeight")] {
+        if let Some(v) = a.get(k) {
+            op[rk] = v.clone();
+        }
+    }
+}
+
 fn schema(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
+}
+
+fn text_props(geom: &Value, pid: &Value, sid: &Value, adding: bool) -> Value {
+    let mut p = geom.clone();
+    p["project_id"] = pid.clone();
+    if adding {
+        p["spread_id"] = sid.clone();
+    } else {
+        p["frame_id"] = json!({"type": "string", "description": "Text frame id"});
+    }
+    p["text"] = json!({"type": "string"});
+    p["font"] = json!({"type": "string", "description": "Font family id from list_fonts"});
+    p["bold"] = json!({"type": "boolean"});
+    p["italic"] = json!({"type": "boolean"});
+    p["size"] = json!({"type": "number", "description": "Font size in points"});
+    p["color"] = json!({"type": "string", "description": "#rrggbb"});
+    p["align"] = json!({"type": "string", "enum": ["left", "center", "right"]});
+    p["line_height"] = json!({"type": "number", "description": "Multiple of the font size"});
+    p
 }
 
 fn tools() -> Vec<Value> {
@@ -559,7 +627,11 @@ fn tools() -> Vec<Value> {
         json!({"name": "duplicate_spread", "description": "Duplicate a spread right after itself.", "inputSchema": schema(json!({"project_id": pid, "spread_id": sid}), &["project_id", "spread_id"])}),
         json!({"name": "delete_spread", "description": "Delete a two-page spread (not the first or last).", "inputSchema": schema(json!({"project_id": pid, "spread_id": sid}), &["project_id", "spread_id"])}),
         json!({"name": "move_spread", "description": "Move a spread to another index (1..count-2).", "inputSchema": schema(json!({"project_id": pid, "spread_id": sid, "index": {"type": "integer"}}), &["project_id", "spread_id", "index"])}),
-        json!({"name": "set_background", "description": "Set a spread's background colour (#rrggbb) or clear it (omit color).", "inputSchema": schema(json!({"project_id": pid, "spread_id": sid, "color": {"type": "string"}}), &["project_id", "spread_id"])}),
+        json!({"name": "set_background", "description": "Set the background colour (#rrggbb) of a whole spread, or of one page with side left/right; omit color to clear.", "inputSchema": schema(json!({"project_id": pid, "spread_id": sid, "color": {"type": "string"}, "side": {"type": "string", "enum": ["left", "right"]}}), &["project_id", "spread_id"])}),
+        json!({"name": "list_fonts", "description": "Font families available for text (ids for the `font` field).", "inputSchema": schema(json!({}), &[])}),
+        json!({"name": "add_text", "description": "Add a text box. Text wraps at the box width (it is not clipped to the height); \n starts a new line. Style defaults: font lato, 24 pt, #222222, centred, line_height 1.25.", "inputSchema": schema(text_props(&geom, &pid, &sid, true), &["project_id", "spread_id", "x", "y", "w", "h", "text"])}),
+        json!({"name": "update_text", "description": "Change a text box's text or style. Move/resize/rotate it with update_frame.", "inputSchema": schema(text_props(&json!({}), &pid, &json!(null), false), &["project_id", "frame_id"])}),
+        json!({"name": "move_page", "description": "Move a single interior page: page `from` becomes page `to` (1-based); the pages in between shift by one and switch sides. Use move_spread to move both pages of a spread together.", "inputSchema": schema(json!({"project_id": pid, "from": {"type": "integer"}, "to": {"type": "integer"}}), &["project_id", "from", "to"])}),
         json!({"name": "autofill", "description": "Fill empty frames with unused tray photos, matching orientation.", "inputSchema": schema(json!({"project_id": pid, "spread_ids": ids, "photo_ids": ids}), &["project_id"])}),
         json!({"name": "render_spread", "description": "Render a spread (by spread_id or index) as a PNG so you can check the layout visually. Frames are numbered.", "inputSchema": schema(json!({"project_id": pid, "spread_id": sid, "index": {"type": "integer"}, "width": {"type": "integer"}}), &["project_id"])}),
         json!({"name": "apply_ops", "description": "Apply a batch of raw editing operations atomically (see AGENTS.md for the op list).", "inputSchema": schema(json!({"project_id": pid, "ops": {"type": "array", "items": {"type": "object"}}}), &["project_id", "ops"])}),

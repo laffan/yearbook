@@ -99,7 +99,7 @@ mod tests {
     use crate::model::Crop;
 
     fn frame(w: f64, h: f64) -> Frame {
-        Frame { id: "f".into(), x: 100.0, y: 50.0, w, h, rotation: 0.0, photo_id: None, crop: Crop::reset() }
+        Frame { id: "f".into(), x: 100.0, y: 50.0, w, h, rotation: 0.0, photo_id: None, crop: Crop::reset(), text: None }
     }
 
     #[test]

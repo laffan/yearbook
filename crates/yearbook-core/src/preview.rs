@@ -10,6 +10,7 @@ use crate::layout;
 use crate::model::*;
 use crate::placement;
 use crate::store::Store;
+use crate::text;
 
 pub struct PreviewOptions {
     pub width: u32,
@@ -71,23 +72,36 @@ pub fn render_spread(
     let to_canvas = Affine::translate(pad, pad).then(&Affine::scale(scale, scale));
     let tf = ts(&to_canvas);
 
-    // Paper area (trim + bleed) for printed parts.
-    let bg = spread.background.as_deref().and_then(hex).unwrap_or((255, 255, 255));
-    let paper = paint(bg.0, bg.1, bg.2, 255);
-    let printed: Vec<Rect> = if is_cover {
-        cover.map(|g| vec![g.bleed_rect()]).unwrap_or_default()
+    // Paper area (trim + bleed) for printed parts, with per-page colours.
+    let printed: Vec<(Rect, Option<&String>)> = if is_cover {
+        cover.map(|g| vec![(g.bleed_rect(), spread.background.as_ref())]).unwrap_or_default()
     } else {
         let n = project.spreads.len();
         let idx = project.spreads.iter().position(|s| s.id == spread_id).unwrap_or(0);
-        layout::active_sides(n, idx).iter().map(|&s| layout::page_bleed(&project.format, s)).collect()
+        layout::active_sides(n, idx)
+            .iter()
+            .map(|&s| (layout::page_bleed(&project.format, s), spread.page_background(s == layout::Side::Left)))
+            .collect()
     };
-    for r in &printed {
+    for (r, bg) in &printed {
+        let bg = bg.and_then(|c| hex(c)).unwrap_or((255, 255, 255));
         if let Some(p) = rect_path(r) {
-            px.fill_path(&p, &paper, FillRule::Winding, tf, None);
+            px.fill_path(&p, &paint(bg.0, bg.1, bg.2, 255), FillRule::Winding, tf, None);
         }
     }
 
     for (i, f) in spread.frames.iter().enumerate() {
+        if let Some(t) = &f.text {
+            let frame_tf = placement::frame_to_spread(f).then(&to_canvas);
+            draw_text(&mut px, t, f, &frame_tf);
+            if opts.labels {
+                let (x, y) = frame_tf.apply(0.0, 0.0);
+                let x = (x as f32 + 4.0).clamp(2.0, w as f32 - 40.0);
+                let y = (y as f32 + 4.0).clamp(2.0, h as f32 - 24.0);
+                draw_number(&mut px, x, y, i + 1);
+            }
+            continue;
+        }
         let f2s = placement::frame_to_spread(f);
         let frame_tf = f2s.then(&to_canvas);
         let local = Rect::new(0.0, 0.0, f.w, f.h);
@@ -175,6 +189,61 @@ pub fn render_spread(
     }
 
     px.encode_png().map_err(|e| Error::msg(format!("png: {e}")))
+}
+
+struct Outline {
+    pb: PathBuilder,
+    k: f32,
+    x: f32,
+    y: f32,
+}
+
+impl ttf_parser::OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.pb.move_to(self.x + x * self.k, self.y - y * self.k);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.pb.line_to(self.x + x * self.k, self.y - y * self.k);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.pb.quad_to(self.x + x1 * self.k, self.y - y1 * self.k, self.x + x * self.k, self.y - y * self.k);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.pb.cubic_to(
+            self.x + x1 * self.k,
+            self.y - y1 * self.k,
+            self.x + x2 * self.k,
+            self.y - y2 * self.k,
+            self.x + x * self.k,
+            self.y - y * self.k,
+        );
+    }
+    fn close(&mut self) {
+        self.pb.close();
+    }
+}
+
+/// Fill text glyph outlines (frame-local coordinates mapped by `frame_tf`).
+fn draw_text(px: &mut Pixmap, t: &TextContent, f: &Frame, frame_tf: &Affine) {
+    let index = text::font_index(&t.font, t.bold, t.italic);
+    let m = text::metrics(index);
+    let face = text::face(index);
+    let k = (t.size / m.units_per_em) as f32;
+    let mut sink = Outline { pb: PathBuilder::new(), k, x: 0.0, y: 0.0 };
+    for line in text::layout(t, f.w) {
+        let mut pen = line.x as f32;
+        for c in line.text.chars() {
+            let g = m.glyph(c);
+            sink.x = pen;
+            sink.y = line.baseline as f32;
+            face.outline_glyph(ttf_parser::GlyphId(g), &mut sink);
+            pen += m.advance(g) as f32 * k;
+        }
+    }
+    let (r, g, b) = hex(&t.color).unwrap_or((0, 0, 0));
+    if let Some(path) = sink.pb.finish() {
+        px.fill_path(&path, &paint(r, g, b, 255), FillRule::Winding, ts(frame_tf), None);
+    }
 }
 
 /// 3×5 bitmap digits.

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { initApi } from "./lib/api";
+import { loadFonts } from "./lib/fonts";
 import { useDnd } from "./lib/dnd";
 import { thumbUrl } from "./lib/api";
 import { useStore } from "./store";
@@ -24,7 +25,7 @@ export default function App() {
 
   useEffect(() => {
     initApi()
-      .then(init)
+      .then(() => Promise.all([init(), loadFonts()]))
       .catch((e) => setError(String(e?.message ?? e)));
   }, [init]);
 

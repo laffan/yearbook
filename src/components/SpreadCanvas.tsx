@@ -9,9 +9,11 @@ import {
   imageScale,
   rotatePoint,
 } from "../lib/geometry";
-import type { Crop, Frame, Photo } from "../lib/types";
+import { cssFont, layout } from "../lib/fonts";
+import { textHeight } from "../lib/text";
+import type { Crop, Frame, Op, Photo } from "../lib/types";
 import { currentSpread, useStore } from "../store";
-import { FrameImage, spreadGeometry, SpreadView, type SpreadGeometry } from "./SpreadView";
+import { FrameImage, spreadGeometry, SpreadView, TextBox, type SpreadGeometry } from "./SpreadView";
 import { Icon } from "./ui";
 
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
@@ -33,7 +35,7 @@ interface Guide {
 
 export function SpreadCanvas() {
   const store = useStore();
-  const { project, info, photos, selectedFrameId, maskFrameId, apply, select, enterMask, showGuides, toast } = store;
+  const { project, info, photos, selectedFrameId, maskFrameId, apply, select, enterMask, showGuides, toast, editingTextId, setEditingText } = store;
   const spread = useStore(currentSpread);
   const wrapRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -46,6 +48,9 @@ export function SpreadCanvas() {
     setDraftsState(draftsRef.current);
   }, []);
   const [guides, setGuides] = useState<Guide[]>([]);
+  // Guides linger briefly (fading out) after a drag ends.
+  const [fading, setFading] = useState<Guide[]>([]);
+  const fadeTimer = useRef<number | undefined>(undefined);
   const gesture = useRef<Gesture | null>(null);
   // Manual double-click/tap detection (pointer capture swallows dblclick).
   const lastTap = useRef<{ id: string; t: number; x: number; y: number } | null>(null);
@@ -86,9 +91,10 @@ export function SpreadCanvas() {
     [geom, scale],
   );
 
+  /** Topmost photo frame under a point (text boxes don't take photos). */
   const frameAt = useCallback(
     (x: number, y: number) => {
-      for (let i = frames.length - 1; i >= 0; i--) if (frameContains(frames[i], x, y)) return frames[i];
+      for (let i = frames.length - 1; i >= 0; i--) if (!frames[i].text && frameContains(frames[i], x, y)) return frames[i];
       return null;
     },
     [frames],
@@ -150,32 +156,50 @@ export function SpreadCanvas() {
     return { xs, ys };
   }, [project, geom]);
 
+  /** Axis-aligned bounds of a (possibly rotated) frame. */
+  function bounds(f: Frame) {
+    if (!f.rotation) return { x: f.x, y: f.y, w: f.w, h: f.h };
+    const cx = f.x + f.w / 2;
+    const cy = f.y + f.h / 2;
+    const pts = [
+      [-f.w / 2, -f.h / 2],
+      [f.w / 2, -f.h / 2],
+      [f.w / 2, f.h / 2],
+      [-f.w / 2, f.h / 2],
+    ].map(([px, py]) => rotatePoint(px, py, f.rotation));
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    const x0 = Math.min(...xs);
+    const y0 = Math.min(...ys);
+    return { x: cx + x0, y: cy + y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 };
+  }
+
+  /** Gentle snapping of an item's edges and centre to page lines and other items. */
   function snapMove(f: Frame, exclude: string): { x: number; y: number; guides: Guide[] } {
     const tol = 6 / scale;
-    const others = frames.filter((o) => o.id !== exclude && !o.rotation);
+    const others = frames.filter((o) => o.id !== exclude).map(bounds);
     const xs = [...snapLines.xs, ...others.flatMap((o) => [o.x, o.x + o.w / 2, o.x + o.w])];
     const ys = [...snapLines.ys, ...others.flatMap((o) => [o.y, o.y + o.h / 2, o.y + o.h])];
     const out: Guide[] = [];
-    let { x, y } = f;
-    if (!f.rotation) {
+    const bb = bounds(f);
+    const pick = (start: number, size: number, lines: number[]) => {
       let best: [number, number] | null = null;
-      for (const off of [0, f.w / 2, f.w]) for (const g of xs) {
-        const d = g - (x + off);
+      for (const off of [0, size / 2, size]) for (const g of lines) {
+        const d = g - (start + off);
         if (Math.abs(d) < tol && (!best || Math.abs(d) < Math.abs(best[0]))) best = [d, g];
       }
-      if (best) {
-        x += best[0];
-        out.push({ axis: "x", at: best[1] });
-      }
-      let bestY: [number, number] | null = null;
-      for (const off of [0, f.h / 2, f.h]) for (const g of ys) {
-        const d = g - (y + off);
-        if (Math.abs(d) < tol && (!bestY || Math.abs(d) < Math.abs(bestY[0]))) bestY = [d, g];
-      }
-      if (bestY) {
-        y += bestY[0];
-        out.push({ axis: "y", at: bestY[1] });
-      }
+      return best;
+    };
+    let { x, y } = f;
+    const bx = pick(bb.x, bb.w, xs);
+    if (bx) {
+      x += bx[0];
+      out.push({ axis: "x", at: bx[1] });
+    }
+    const by = pick(bb.y, bb.h, ys);
+    if (by) {
+      y += by[0];
+      out.push({ axis: "y", at: by[1] });
     }
     return { x, y, guides: out };
   }
@@ -225,7 +249,9 @@ export function SpreadCanvas() {
         if (g.handle.includes("n")) { const [v, gl] = snapValue(o.y + t, ys); t = v - o.y; if (gl !== null) newGuides.push({ axis: "y", at: gl }); }
         if (g.handle.includes("s")) { const [v, gl] = snapValue(o.y + b, ys); b = v - o.y; if (gl !== null) newGuides.push({ axis: "y", at: gl }); }
       }
-      if (e.shiftKey && g.handle.length === 2) {
+      // Corner handles scale text (box and font size together).
+      const scaleText = !!o.text && g.handle.length === 2;
+      if ((e.shiftKey || scaleText) && g.handle.length === 2) {
         const aspect = o.w / o.h;
         const w0 = r - l;
         const h0 = w0 / aspect;
@@ -241,6 +267,9 @@ export function SpreadCanvas() {
       const cx = o.x + o.w / 2 + cdx;
       const cy = o.y + o.h / 2 + cdy;
       const next: Frame = { ...o, x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh };
+      if (scaleText && o.text) {
+        next.text = { ...o.text, size: Math.max(2, Math.round(o.text.size * (nw / o.w) * 10) / 10) };
+      }
       if (g.mask && o.photoId) {
         const p = photos.get(o.photoId);
         if (p) next.crop = cropKeepingImage(o, next, p.width, p.height);
@@ -269,22 +298,32 @@ export function SpreadCanvas() {
   function onPointerUp() {
     const g = gesture.current;
     gesture.current = null;
+    if (guides.length) {
+      setFading(guides);
+      window.clearTimeout(fadeTimer.current);
+      fadeTimer.current = window.setTimeout(() => setFading([]), 600);
+    }
     setGuides([]);
     if (!g) return;
     const d = draftsRef.current[g.id];
     if (!d) return;
     if (g.kind === "move" && !g.moved) return;
-    const op: Parameters<typeof apply>[0][number] = {
-      op: "updateFrame",
-      frameId: g.id,
-      x: d.x,
-      y: d.y,
-      w: d.w,
-      h: d.h,
-      rotation: d.rotation,
-      crop: d.crop,
-    };
-    void apply([op]).then((r) => {
+    const ops: Op[] = [
+      {
+        op: "updateFrame",
+        frameId: g.id,
+        x: d.x,
+        y: d.y,
+        w: d.w,
+        h: d.h,
+        rotation: d.rotation,
+        crop: d.crop,
+      },
+    ];
+    if (d.text && g.orig.text && d.text.size !== g.orig.text.size) {
+      ops.push({ op: "updateText", frameId: g.id, size: d.text.size });
+    }
+    void apply(ops).then((r) => {
       if (!r) setDrafts((x) => {
         const c = { ...x };
         delete c[g.id];
@@ -356,6 +395,7 @@ export function SpreadCanvas() {
   scheduleCommitRef.current = scheduleCommit;
 
   const renderFrame = (f: Frame) => {
+    if (f.text) return renderText(f);
     const selected = f.id === selectedFrameId;
     const inMask = f.id === maskFrameId;
     const photo = f.photoId ? photos.get(f.photoId) : undefined;
@@ -435,6 +475,88 @@ export function SpreadCanvas() {
     );
   };
 
+  const handles = (f: Frame) => (
+    <>
+      {HANDLES.map((h) => (
+        <span
+          key={h}
+          className={`handle h-${h} ${f.text && h.length === 2 ? "scale" : ""}`}
+          title={f.text && h.length === 2 ? "Drag to scale the text" : undefined}
+          onPointerDown={(e) => startGesture(e, { kind: "resize", id: f.id, handle: h, start: toPt(e.clientX, e.clientY), orig: f, mask: false })}
+        />
+      ))}
+      <span
+        className="rotate-handle"
+        title="Rotate (Shift: 15° steps)"
+        onPointerDown={(e) => startGesture(e, { kind: "rotate", id: f.id, start: toPt(e.clientX, e.clientY), orig: f })}
+      >
+        <Icon name="rotate" size={12} />
+      </span>
+    </>
+  );
+
+  function renderText(f: Frame) {
+    const t = f.text!;
+    const selected = f.id === selectedFrameId;
+    const editing = f.id === editingTextId;
+    return (
+      <div
+        key={f.id}
+        className={`frame interactive text ${selected ? "selected" : ""} ${editing ? "editing" : ""}`}
+        style={{
+          left: f.x * scale,
+          top: f.y * scale,
+          width: f.w * scale,
+          height: f.h * scale,
+          transform: f.rotation ? `rotate(${f.rotation}deg)` : undefined,
+        }}
+        onPointerDown={(e) => {
+          if (editing) {
+            e.stopPropagation();
+            return;
+          }
+          if (maskFrameId) enterMask(null);
+          const now = performance.now();
+          const lt = lastTap.current;
+          if (lt && lt.id === f.id && now - lt.t < 400 && Math.hypot(lt.x - e.clientX, lt.y - e.clientY) < 10) {
+            lastTap.current = null;
+            e.stopPropagation();
+            select(f.id);
+            setEditingText(f.id);
+            return;
+          }
+          lastTap.current = { id: f.id, t: now, x: e.clientX, y: e.clientY };
+          select(f.id);
+          startGesture(e, { kind: "move", id: f.id, start: toPt(e.clientX, e.clientY), orig: f, moved: false });
+        }}
+        data-frame-id={f.id}
+      >
+        {editing ? (
+          <TextEditor
+            frame={f}
+            scale={scale}
+            onDone={(value) => {
+              setEditingText(null);
+              if (value.trim() === "") {
+                void apply([{ op: "deleteFrame", frameId: f.id }]);
+                return;
+              }
+              if (value === t.text) return;
+              const ops: Op[] = [{ op: "updateText", frameId: f.id, text: value }];
+              // Grow the box so every line is inside it.
+              const need = textHeight(layout({ ...t, text: value }, f.w), t);
+              if (need > f.h) ops.push({ op: "updateFrame", frameId: f.id, h: need });
+              void apply(ops);
+            }}
+          />
+        ) : (
+          <TextBox text={t} w={f.w} h={f.h} scale={scale} />
+        )}
+        {selected && !editing && handles(f)}
+      </div>
+    );
+  }
+
   const pad = geom.bleed;
   const W = (geom.w + 2 * pad) * scale;
   const H = (geom.h + 2 * pad) * scale;
@@ -463,10 +585,10 @@ export function SpreadCanvas() {
             <MaskGhost frame={mask} photo={maskPhoto} scale={scale} pad={pad} onPointerDown={(e) => startGesture(e, { kind: "pan", id: mask.id, start: toPt(e.clientX, e.clientY), orig: mask })} />
           )}
           {showGuides && <Guides geom={geom} scale={scale} formatWidth={project.format.width} />}
-          {guides.map((g, i) => (
+          {(guides.length ? guides : fading).map((g, i) => (
             <div
-              key={i}
-              className={`snap-guide ${g.axis}`}
+              key={`${g.axis}${g.at}${i}`}
+              className={`snap-guide ${g.axis} ${guides.length ? "" : "fading"}`}
               style={g.axis === "x" ? { left: (g.at + pad) * scale } : { top: (g.at + pad) * scale }}
             />
           ))}
@@ -669,5 +791,51 @@ function PageLabels({
       <span style={{ left: pad * scale, width: W * scale }}>{left ? `Page ${left}` : ""}</span>
       <span style={{ left: (W + pad) * scale, width: W * scale }}>{right ? `Page ${right}` : ""}</span>
     </div>
+  );
+}
+
+/** In-place text editing; mirrors the frame's typography. */
+function TextEditor({ frame, scale, onDone }: { frame: Frame; scale: number; onDone: (value: string) => void }) {
+  const t = frame.text!;
+  const [value, setValue] = useState(t.text);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const done = useRef(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+  }, []);
+  const finish = () => {
+    if (done.current) return;
+    done.current = true;
+    onDone(value);
+  };
+  const lh = t.size * t.lineHeight * scale;
+  return (
+    <textarea
+      ref={ref}
+      className="text-editor"
+      value={value}
+      spellCheck
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={finish}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+          e.preventDefault();
+          finish();
+        }
+      }}
+      style={{
+        fontFamily: cssFont(t),
+        fontSize: t.size * scale,
+        lineHeight: `${lh}px`,
+        color: t.color,
+        textAlign: t.align,
+        minHeight: Math.max(frame.h * scale, lh),
+      }}
+    />
   );
 }

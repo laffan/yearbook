@@ -2,6 +2,14 @@ import { useEffect, type ReactNode } from "react";
 
 const paths: Record<string, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
+  grid: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <rect x="14" y="14" width="7" height="7" rx="1" />
+    </>
+  ),
   back: <path d="M15 18l-6-6 6-6" />,
   undo: <path d="M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3" />,
   redo: <path d="M15 14l5-5-5-5M20 9H9a5 5 0 000 10h3" />,

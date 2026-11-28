@@ -70,6 +70,29 @@ impl Api {
                 "identifier": crate::APP_IDENTIFIER,
             })),
 
+            "settings.get" => Ok(serde_json::to_value(st.load_settings()?)?),
+            "settings.set" => {
+                let mut cur = serde_json::to_value(st.load_settings()?)?;
+                merge(&mut cur, &params);
+                let mut settings: Settings = serde_json::from_value(cur)?;
+                settings.layout.margin = settings.layout.margin.clamp(0.0, 288.0);
+                settings.layout.gap = settings.layout.gap.clamp(0.0, 144.0);
+                st.save_settings(&settings)?;
+                Ok(serde_json::to_value(settings)?)
+            }
+            "fonts.list" => Ok(json!({
+                "families": crate::text::FAMILIES,
+                "files": crate::text::FONT_FILES.iter().map(|f| json!({
+                    "family": f.family, "bold": f.bold, "italic": f.italic, "name": f.ps_name,
+                })).collect::<Vec<_>>(),
+            })),
+            "text.layout" => {
+                // Line breaks for a text frame as the PDF will set them.
+                let t: TextContent = serde_json::from_value(params.get("text").cloned().unwrap_or(json!({})))?;
+                let w = params.get("width").and_then(|v| v.as_f64()).unwrap_or(200.0);
+                Ok(serde_json::to_value(crate::text::layout(&t, w))?)
+            }
+
             // -- library ---------------------------------------------------
             "library.get" => Ok(serde_json::to_value(st.load_library()?)?),
             "library.import" => {
@@ -171,6 +194,7 @@ impl Api {
                 let req: NewProject = p(&params)?;
                 let lib = st.load_library()?;
                 let mut project = ops::new_project(&req, &lib)?;
+                project.layout = st.load_settings()?.layout;
                 st.save_project(&mut project)?;
                 Ok(serde_json::to_value(project)?)
             }
@@ -331,6 +355,18 @@ impl Api {
     fn history_state(&self, project_id: &str) -> (bool, bool) {
         let sessions = self.sessions.lock().unwrap();
         sessions.get(project_id).map(|s| (!s.undo.is_empty(), !s.redo.is_empty())).unwrap_or((false, false))
+    }
+}
+
+/// Shallow-recursive JSON merge (objects merge, other values replace).
+fn merge(dst: &mut Value, src: &Value) {
+    match (dst, src) {
+        (Value::Object(d), Value::Object(s)) => {
+            for (k, v) in s {
+                merge(d.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (d, s) => *d = s.clone(),
     }
 }
 

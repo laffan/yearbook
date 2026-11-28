@@ -18,21 +18,60 @@ const SORT_LABELS: Record<SortKey, string> = {
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-export function sortPhotos(list: Photo[], key: SortKey, desc: boolean): Photo[] {
-  const val = (p: Photo): number => {
-    switch (key) {
-      case "created":
-        return p.fileCreated ?? p.fileModified ?? 0;
-      case "modified":
-        return p.fileModified ?? 0;
-      case "taken":
-        return p.takenAt ?? p.fileCreated ?? p.fileModified ?? 0;
-      case "imported":
-        return p.importedAt;
-      default:
-        return 0;
+/** The date a photo is sorted by (ms), or 0 when unknown. */
+export function photoDate(p: Photo, key: SortKey): number {
+  switch (key) {
+    case "created":
+      return p.fileCreated ?? p.fileModified ?? 0;
+    case "modified":
+      return p.fileModified ?? 0;
+    case "taken":
+      return p.takenAt ?? p.fileCreated ?? p.fileModified ?? 0;
+    case "imported":
+      return p.importedAt;
+    default:
+      return 0;
+  }
+}
+
+export type PhotoItem =
+  | { kind: "year"; key: string; label: string }
+  | { kind: "month"; key: string; label: string }
+  | { kind: "photo"; photo: Photo };
+
+/**
+ * Insert year and month headings between photos sorted by a date
+ * ("2012", "February 2012", …). File-name order gets no headings.
+ */
+export function withDateHeaders(list: Photo[], key: SortKey): PhotoItem[] {
+  if (key === "filename") return list.map((photo) => ({ kind: "photo", photo }));
+  // EXIF capture times are stored as wall-clock time in UTC; file dates are real instants.
+  const timeZone = key === "taken" ? "UTC" : undefined;
+  const monthFmt = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone });
+  const yearFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", timeZone });
+  const out: PhotoItem[] = [];
+  let lastYear = "";
+  let lastMonth = "";
+  for (const photo of list) {
+    const ms = photoDate(photo, key);
+    const year = ms ? yearFmt.format(ms) : "Unknown date";
+    const month = ms ? monthFmt.format(ms) : "";
+    if (year !== lastYear) {
+      out.push({ kind: "year", key: `y-${year}`, label: year });
+      lastYear = year;
+      lastMonth = "";
     }
-  };
+    if (month && month !== lastMonth) {
+      out.push({ kind: "month", key: `m-${month}`, label: month });
+      lastMonth = month;
+    }
+    out.push({ kind: "photo", photo });
+  }
+  return out;
+}
+
+export function sortPhotos(list: Photo[], key: SortKey, desc: boolean): Photo[] {
+  const val = (p: Photo) => photoDate(p, key);
   const out = [...list].sort((a, b) =>
     key === "filename" ? collator.compare(a.filename, b.filename) : val(a) - val(b) || collator.compare(a.filename, b.filename),
   );
@@ -168,7 +207,15 @@ export function PhotoPanel() {
         </div>
       ) : (
         <div className="photo-grid">
-          {list.map((p) => {
+          {withDateHeaders(list, sort.key).map((item) => {
+            if (item.kind !== "photo") {
+              return (
+                <div key={item.key} className={`date-header ${item.kind}`}>
+                  {item.label}
+                </div>
+              );
+            }
+            const p = item.photo;
             const n = used.get(p.id) ?? 0;
             return (
               <div

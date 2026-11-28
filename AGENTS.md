@@ -50,9 +50,16 @@ library other than the app's default
   `relative_to` (`spread`, `left`, `right`, `back`, `front`, `spine`), e.g.
   `x: 0.1, y: 0.1, w: 0.8, h: 0.5, units: "fraction", relative_to: "right"`.
 
-## Frames and crops
+## Frames, text and crops
 
-A frame ("template space") holds at most one photo. The photo is scaled to
+A frame ("template space") holds at most one photo, or — when it has a
+`text` field — is a text box. Text uses the bundled fonts (`list_fonts`:
+`lato`, `libre-baskerville`, `playfair-display`, `caveat`, `courier-prime`),
+wraps at the box width and is not clipped to its height; the editor and the
+PDF break lines identically. Templates only replace photo frames; text boxes
+stay where they are.
+
+A photo frame holds at most one photo. The photo is scaled to
 **cover** the frame at `zoom = 1`; `zoom > 1` enlarges it. `offset_x` /
 `offset_y` move the image centre by a fraction of the frame width/height
 (positive = right/down). `image_rotation` rotates the photo inside the frame;
@@ -89,16 +96,23 @@ applied atomically. Field names are camelCase:
 | `addFrame` | `spreadId`, `x`, `y`, `w`, `h`, `rotation?`, `photoId?` |
 | `updateFrame` | `frameId`, `x?`, `y?`, `w?`, `h?`, `rotation?`, `crop?` (`{zoom, x, y, rotation}`) |
 | `placePhoto` | `frameId`, `photoId` |
+| `addText` | `spreadId`, `x`, `y`, `w`, `h`, `text`, `rotation?`, `font?`, `bold?`, `italic?`, `size?` (pt), `color?`, `align?` (`left`/`center`/`right`), `lineHeight?` |
+| `updateText` | `frameId` plus any of `text`, `font`, `bold`, `italic`, `size`, `color`, `align`, `lineHeight` |
+| `movePage` | `from`, `to` (1-based page numbers; pages in between shift and swap sides, full-bleed photos re-bleed on the new outside edge) |
 | `swapPhotos` | `a`, `b` (frame ids) |
 | `clearFrame` / `deleteFrame` | `frameId` |
 | `arrangeFrame` | `frameId`, `to` (`front`/`back`/`forward`/`backward`) |
-| `setBackground` | `spreadId`, `color?` (`#rrggbb`) |
+| `setBackground` | `spreadId`, `color?` (`#rrggbb`), `side?` (`left`/`right` for one page) |
 | `addPhotos` / `removePhotos` | `photoIds` (project tray) |
 | `autoFill` | `spreadIds?`, `photoIds?` |
 | `rename` | `name` |
 | `setExport` | `diy?`, `blurb?` (full settings objects) |
 | `setBlurbOptions` | `cover?`, `paper?` |
 | `setBleed` (DIY only), `setLayoutPrefs` (`margin`, `gap`), `setCover` (DIY, `enabled`) | |
+
+App-wide settings live in `settings.json` (API `settings.get` / `settings.set`):
+`layout.margin` and `layout.gap` are the default template edge margin and gap
+between photos (points) for new books.
 
 ## CLI
 

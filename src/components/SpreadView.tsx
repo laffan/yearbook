@@ -3,8 +3,31 @@
 
 import { memo } from "react";
 import { previewUrl, thumbUrl } from "../lib/api";
+import { cssFont, layout } from "../lib/fonts";
 import { activeSides, imageScale, pageBleed } from "../lib/geometry";
-import type { CoverGeom, Format, Frame, Photo, Spread } from "../lib/types";
+import type { CoverGeom, Format, Frame, Photo, Spread, TextContent } from "../lib/types";
+
+/** Text box content rendered as SVG with explicit baselines (matches the PDF). */
+export const TextBox = memo(function TextBox({ text, w, h, scale }: { text: TextContent; w: number; h: number; scale: number }) {
+  const lines = layout(text, w);
+  return (
+    <svg className="text-svg" width={w * scale} height={h * scale} viewBox={`0 0 ${w} ${h}`} aria-label={text.text}>
+      {lines.map((l, i) =>
+        l.text ? (
+          <text
+            key={i}
+            x={l.x}
+            y={l.baseline}
+            fill={text.color}
+            style={{ fontFamily: cssFont(text), fontSize: text.size }}
+          >
+            {l.text}
+          </text>
+        ) : null,
+      )}
+    </svg>
+  );
+});
 
 export interface SpreadGeometry {
   /** trim size of the canvas (pt) */
@@ -12,8 +35,8 @@ export interface SpreadGeometry {
   h: number;
   /** bleed (pt) drawn around the trim */
   bleed: number;
-  /** printed areas in spread coordinates (trim + bleed) */
-  printed: { x: number; y: number; w: number; h: number }[];
+  /** printed areas in spread coordinates (trim + bleed); side is null for covers */
+  printed: { x: number; y: number; w: number; h: number; side: "left" | "right" | null }[];
   /** non-printing halves (inside covers) */
   inactive: { x: number; y: number; w: number; h: number; label: string }[];
   cover: CoverGeom | null;
@@ -32,7 +55,7 @@ export function spreadGeometry(
       w: cover.width,
       h: cover.height,
       bleed: b,
-      printed: [{ x: -b, y: -b, w: cover.width + 2 * b, h: cover.height + 2 * b }],
+      printed: [{ x: -b, y: -b, w: cover.width + 2 * b, h: cover.height + 2 * b, side: null }],
       inactive: [],
       cover,
     };
@@ -51,7 +74,7 @@ export function spreadGeometry(
     w: format.width * 2,
     h: format.height,
     bleed: format.bleed,
-    printed: sides.map((s) => pageBleed(format, s)),
+    printed: sides.map((s) => ({ ...pageBleed(format, s), side: s })),
     inactive,
     cover: null,
   };
@@ -116,7 +139,8 @@ export function SpreadView({
   const pad = geom.bleed;
   const W = (geom.w + 2 * pad) * scale;
   const H = (geom.h + 2 * pad) * scale;
-  const bg = spread.background ?? "#ffffff";
+  const bgFor = (side: "left" | "right" | null) =>
+    (side === "left" ? spread.backgroundLeft : side === "right" ? spread.backgroundRight : null) ?? spread.background ?? "#ffffff";
   const list = frames ?? spread.frames;
   return (
     <div className={`spread-view ${className ?? ""}`} style={{ width: W, height: H }}>
@@ -125,7 +149,7 @@ export function SpreadView({
           <div
             key={i}
             className="paper"
-            style={{ left: r.x * scale, top: r.y * scale, width: r.w * scale, height: r.h * scale, background: bg }}
+            style={{ left: r.x * scale, top: r.y * scale, width: r.w * scale, height: r.h * scale, background: bgFor(r.side) }}
           />
         ))}
         {list.map((f, i) =>
@@ -134,7 +158,7 @@ export function SpreadView({
           ) : (
             <div
               key={f.id}
-              className={`frame ${f.photoId ? "" : "empty"}`}
+              className={`frame ${f.text ? "text" : f.photoId ? "" : "empty"}`}
               style={{
                 left: f.x * scale,
                 top: f.y * scale,
@@ -143,9 +167,13 @@ export function SpreadView({
                 transform: f.rotation ? `rotate(${f.rotation}deg)` : undefined,
               }}
             >
-              <div className="frame-clip">
-                <FrameImage frame={f} photo={f.photoId ? photos.get(f.photoId) : undefined} scale={scale} quality={quality} />
-              </div>
+              {f.text ? (
+                <TextBox text={f.text} w={f.w} h={f.h} scale={scale} />
+              ) : (
+                <div className="frame-clip">
+                  <FrameImage frame={f} photo={f.photoId ? photos.get(f.photoId) : undefined} scale={scale} quality={quality} />
+                </div>
+              )}
             </div>
           ),
         )}

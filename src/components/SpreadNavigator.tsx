@@ -6,10 +6,9 @@ import { spreadGeometry, SpreadView } from "./SpreadView";
 import { TemplatePicker } from "./TemplatePicker";
 import { Icon } from "./ui";
 
-const THUMB_W = 132;
-
-export function SpreadNavigator() {
-  const { project, info, photos, spreadId, setSpread, apply } = useStore();
+export function SpreadNavigator({ onOpenOverview }: { onOpenOverview: () => void }) {
+  const { project, info, photos, spreadId, setSpread, apply, columns } = useStore();
+  const THUMB_W = Math.max(80, columns.right - 40);
   const [adding, setAdding] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
@@ -122,8 +121,11 @@ export function SpreadNavigator() {
         })}
       </div>
       <div className="nav-foot">
-        <button className="btn small primary block" onClick={() => setAdding(true)}>
+        <button className="btn small primary grow" onClick={() => setAdding(true)}>
           <Icon name="plus" size={16} /> Add spread
+        </button>
+        <button className="btn small icon-only" onClick={onOpenOverview} title="Arrange spreads and pages" aria-label="Arrange spreads and pages">
+          <Icon name="grid" size={16} />
         </button>
       </div>
       {adding && (

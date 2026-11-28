@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 use crate::geom::Rect;
 use crate::ids::new_id;
 use crate::layout::{self, page_bleed, page_trim, Side};
+use crate::text;
 use crate::model::*;
 use crate::templates::{self, Scope};
 
@@ -95,14 +96,67 @@ pub enum Op {
         crop: Option<Crop>,
     },
     PlacePhoto { frame_id: String, photo_id: String },
+    /// Add a text box. Unset style fields use the defaults (Lato 24 pt,
+    /// centred, dark grey).
+    AddText {
+        spread_id: String,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        text: String,
+        #[serde(default)]
+        rotation: Option<f64>,
+        #[serde(default)]
+        font: Option<String>,
+        #[serde(default)]
+        bold: Option<bool>,
+        #[serde(default)]
+        italic: Option<bool>,
+        #[serde(default)]
+        size: Option<f64>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        align: Option<TextAlign>,
+        #[serde(default)]
+        line_height: Option<f64>,
+    },
+    /// Change the text or style of a text box (only given fields change).
+    UpdateText {
+        frame_id: String,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        font: Option<String>,
+        #[serde(default)]
+        bold: Option<bool>,
+        #[serde(default)]
+        italic: Option<bool>,
+        #[serde(default)]
+        size: Option<f64>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        align: Option<TextAlign>,
+        #[serde(default)]
+        line_height: Option<f64>,
+    },
+    /// Move one interior page (1-based `from`) so it becomes page `to`.
+    /// Following pages shift and swap sides; full-bleed frames are adjusted
+    /// to bleed on the new outside edge.
+    MovePage { from: usize, to: usize },
     SwapPhotos { a: String, b: String },
     ClearFrame { frame_id: String },
     DeleteFrame { frame_id: String },
     ArrangeFrame { frame_id: String, to: Arrange },
+    /// Set the background of a whole spread, or of one page with `side`.
     SetBackground {
         spread_id: String,
         #[serde(default)]
         color: Option<String>,
+        #[serde(default)]
+        side: Option<Side>,
     },
     AddPhotos { photo_ids: Vec<String> },
     /// Remove photos from the project tray (and from any frames).
@@ -159,7 +213,7 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
             };
             at = at.clamp(1, n - 1);
             let id = new_id("s");
-            p.spreads.insert(at, Spread { id: id.clone(), frames: vec![], background: None });
+            p.spreads.insert(at, Spread::new(id.clone()));
             let mut frame_ids = vec![];
             if let Some(t) = spread_template {
                 frame_ids.extend(apply_template(p, &id, TemplateSide::Spread, t, Some(vec![]))?);
@@ -247,6 +301,7 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
                 rotation: rotation.unwrap_or(0.0),
                 photo_id: photo_id.clone(),
                 crop: Crop::reset(),
+                text: None,
             });
             Ok(json!({ "frameId": id }))
         }
@@ -280,11 +335,50 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
         Op::PlacePhoto { frame_id, photo_id } => {
             ensure_photo(p, lib, photo_id)?;
             let f = p.frame_mut(frame_id).ok_or_else(|| Error::not_found("frame", frame_id))?;
+            if f.is_text() {
+                return Err(Error::invalid("that frame is a text box"));
+            }
             f.photo_id = Some(photo_id.clone());
             f.crop = Crop::reset();
             Ok(json!({}))
         }
+        Op::AddText { spread_id, x, y, w, h, text, rotation, font, bold, italic, size, color, align, line_height } => {
+            let mut content = TextContent { text: text.clone(), ..Default::default() };
+            apply_text_style(&mut content, font, bold, italic, size, color, align, line_height)?;
+            let spread = p.spread_mut(spread_id).ok_or_else(|| Error::not_found("spread", spread_id))?;
+            let id = new_id("f");
+            spread.frames.push(Frame {
+                id: id.clone(),
+                x: *x,
+                y: *y,
+                w: w.max(4.0),
+                h: h.max(4.0),
+                rotation: normalize_deg(rotation.unwrap_or(0.0)),
+                photo_id: None,
+                crop: Crop::reset(),
+                text: Some(content),
+            });
+            Ok(json!({ "frameId": id }))
+        }
+        Op::UpdateText { frame_id, text, font, bold, italic, size, color, align, line_height } => {
+            let f = p.frame_mut(frame_id).ok_or_else(|| Error::not_found("frame", frame_id))?;
+            let content = f.text.as_mut().ok_or_else(|| Error::invalid("that frame is not a text box"))?;
+            if let Some(t) = text {
+                content.text = t.clone();
+            }
+            apply_text_style(content, font, bold, italic, size, color, align, line_height)?;
+            Ok(json!({}))
+        }
+        Op::MovePage { from, to } => {
+            move_page(p, *from, *to)?;
+            Ok(json!({}))
+        }
         Op::SwapPhotos { a, b } => {
+            for id in [a, b] {
+                if p.frame(id).map(|(_, f)| f.is_text()).unwrap_or(false) {
+                    return Err(Error::invalid("text boxes have no photo to swap"));
+                }
+            }
             let pa = p.frame(a).ok_or_else(|| Error::not_found("frame", a))?.1.photo_id.clone();
             let pb = p.frame(b).ok_or_else(|| Error::not_found("frame", b))?.1.photo_id.clone();
             for (id, photo) in [(a, pb), (b, pa)] {
@@ -326,14 +420,24 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
             }
             Err(Error::not_found("frame", frame_id))
         }
-        Op::SetBackground { spread_id, color } => {
+        Op::SetBackground { spread_id, color, side } => {
             if let Some(c) = color {
                 if !is_hex_color(c) {
                     return Err(Error::invalid(format!("colour must look like #rrggbb: {c}")));
                 }
             }
+            let is_cover = p.is_cover(spread_id);
             let s = p.spread_mut(spread_id).ok_or_else(|| Error::not_found("spread", spread_id))?;
-            s.background = color.clone();
+            match side {
+                Some(_) if is_cover => return Err(Error::invalid("the cover has a single background")),
+                Some(Side::Left) => s.background_left = color.clone(),
+                Some(Side::Right) => s.background_right = color.clone(),
+                None => {
+                    s.background = color.clone();
+                    s.background_left = None;
+                    s.background_right = None;
+                }
+            }
             Ok(json!({}))
         }
         Op::AddPhotos { photo_ids } => {
@@ -426,7 +530,7 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
                 return Err(Error::invalid("Blurb books always have a cover"));
             }
             if *enabled && p.cover.is_none() {
-                p.cover = Some(Spread { id: new_id("s"), frames: vec![], background: None });
+                p.cover = Some(Spread::new(new_id("s")));
                 p.cover_basis = None;
             } else if !*enabled {
                 p.cover = None;
@@ -447,7 +551,7 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
                 .all_spreads()
                 .filter(|s| spread_ids.as_ref().map(|ids| ids.contains(&s.id)).unwrap_or(true))
                 .flat_map(|s| s.frames.iter())
-                .filter(|f| f.photo_id.is_none())
+                .filter(|f| f.is_empty_slot())
                 .map(|f| (f.id.clone(), f.w / f.h))
                 .collect();
             let mut filled = 0;
@@ -587,9 +691,10 @@ fn apply_template(
         }
     };
     let spread = p.spread_mut(spread_id).ok_or_else(|| Error::not_found("spread", spread_id))?;
+    // Text boxes are kept: templates only lay out photos.
     let in_region = |f: &Frame| {
         let cx = f.x + f.w / 2.0;
-        cx >= range.0 && cx < range.1
+        !f.is_text() && cx >= range.0 && cx < range.1
     };
     let mut removed: Vec<Frame> = vec![];
     spread.frames.retain(|f| {
@@ -620,10 +725,147 @@ fn apply_template(
             rotation: 0.0,
             photo_id: carried.pop(),
             crop: Crop::reset(),
+            text: None,
         });
         ids.push(id);
     }
     Ok(ids)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_text_style(
+    t: &mut TextContent,
+    font: &Option<String>,
+    bold: &Option<bool>,
+    italic: &Option<bool>,
+    size: &Option<f64>,
+    color: &Option<String>,
+    align: &Option<TextAlign>,
+    line_height: &Option<f64>,
+) -> Result<()> {
+    if let Some(f) = font {
+        if !text::family_exists(f) {
+            let ids: Vec<&str> = text::FAMILIES.iter().map(|f| f.id).collect();
+            return Err(Error::invalid(format!("unknown font {f}; available: {}", ids.join(", "))));
+        }
+        t.font = f.clone();
+    }
+    if let Some(c) = color {
+        if !is_hex_color(c) {
+            return Err(Error::invalid(format!("colour must look like #rrggbb: {c}")));
+        }
+        t.color = c.clone();
+    }
+    if let Some(v) = bold {
+        t.bold = *v;
+    }
+    if let Some(v) = italic {
+        t.italic = *v;
+    }
+    if let Some(v) = size {
+        t.size = v.clamp(2.0, 600.0);
+    }
+    if let Some(v) = align {
+        t.align = *v;
+    }
+    if let Some(v) = line_height {
+        t.line_height = v.clamp(0.5, 4.0);
+    }
+    Ok(())
+}
+
+/// See `Op::MovePage`.
+fn move_page(p: &mut Project, from: usize, to: usize) -> Result<()> {
+    let pages = layout::pages(p);
+    let n = pages.len();
+    if from == 0 || from > n || to == 0 || to > n {
+        return Err(Error::invalid(format!("pages are numbered 1..={n}")));
+    }
+    if from == to {
+        return Ok(());
+    }
+    let w = p.format.width;
+    let bleed = p.format.bleed;
+    struct PageContent {
+        frames: Vec<Frame>,
+        background: Option<String>,
+        was_left: bool,
+    }
+    // Take each page's frames out of its spread (frames belong to the page
+    // holding their centre), in page-local coordinates.
+    let mut contents: Vec<PageContent> = Vec::with_capacity(n);
+    for pg in &pages {
+        let left = pg.side == Side::Left;
+        let spread = &mut p.spreads[pg.spread_index];
+        let background = spread.page_background(left).cloned();
+        let mut frames = vec![];
+        spread.frames.retain(|f| {
+            let on_left = f.x + f.w / 2.0 < w;
+            if on_left == left {
+                let mut f = f.clone();
+                if !left {
+                    f.x -= w;
+                }
+                frames.push(f);
+                false
+            } else {
+                true
+            }
+        });
+        contents.push(PageContent { frames, background, was_left: left });
+    }
+    let moved = contents.remove(from - 1);
+    contents.insert(to - 1, moved);
+    // Reset backgrounds; they are reassigned per page below.
+    for s in p.spreads.iter_mut() {
+        s.background_left = None;
+        s.background_right = None;
+    }
+    let mut bgs: Vec<[Option<String>; 2]> = vec![[None, None]; p.spreads.len()];
+    for (i, mut pc) in contents.into_iter().enumerate() {
+        let number = i + 1;
+        let left = number % 2 == 0;
+        let spread_index = number / 2;
+        for f in pc.frames.iter_mut() {
+            if pc.was_left != left && !f.is_text() && f.rotation.abs() < 0.01 {
+                let (l, r) = (f.x, f.x + f.w);
+                let (nl, nr) = if pc.was_left {
+                    // left -> right: old outside edge becomes the gutter
+                    (if l < 0.0 { 0.0 } else { l }, if r >= w - 0.5 { w + bleed } else { r })
+                } else {
+                    (if l <= 0.5 { -bleed } else { l }, if r > w { w } else { r })
+                };
+                f.x = nl;
+                f.w = (nr - nl).max(1.0);
+            }
+            if !left {
+                f.x += w;
+            }
+        }
+        let spread = &mut p.spreads[spread_index];
+        spread.frames.extend(pc.frames);
+        bgs[spread_index][if left { 0 } else { 1 }] = pc.background;
+    }
+    // Express backgrounds as a spread colour plus per-page overrides.
+    let count = p.spreads.len();
+    for (i, s) in p.spreads.iter_mut().enumerate() {
+        let sides = layout::active_sides(count, i);
+        let [l, r] = std::mem::take(&mut bgs[i]);
+        let has_l = sides.contains(&Side::Left);
+        let has_r = sides.contains(&Side::Right);
+        match (has_l, has_r) {
+            (true, true) if l == r => s.background = l,
+            (true, true) => {
+                s.background = None;
+                s.background_left = l;
+                s.background_right = r;
+            }
+            (true, false) => s.background = l,
+            (false, true) => s.background = r,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -705,7 +947,7 @@ pub fn new_project(req: &NewProject, lib: &Library) -> Result<Project> {
     let pages = req.pages.unwrap_or(default_pages).clamp(2, 800);
     let pages = pages + pages % 2;
     let spread_count = pages / 2 + 1;
-    let spreads = (0..spread_count).map(|_| Spread { id: new_id("s"), frames: vec![], background: None }).collect();
+    let spreads = (0..spread_count).map(|_| Spread::new(new_id("s"))).collect();
 
     let mut photo_ids: Vec<String> = vec![];
     if let Some(aid) = &req.album_id {
@@ -730,7 +972,7 @@ pub fn new_project(req: &NewProject, lib: &Library) -> Result<Project> {
         format,
         photo_ids,
         spreads,
-        cover: if cover { Some(Spread { id: new_id("s"), frames: vec![], background: None }) } else { None },
+        cover: if cover { Some(Spread::new(new_id("s"))) } else { None },
         cover_basis: None,
         layout: LayoutPrefs::default(),
         export: ExportSettings::default(),
@@ -862,6 +1104,55 @@ mod tests {
         assert!(p.used_photo_ids().is_empty());
         apply(&mut p, &lib, &Op::DeleteFrame { frame_id: fid }).unwrap();
         assert!(p.spreads[2].frames.is_empty());
+    }
+
+    #[test]
+    fn moving_a_page_keeps_content_and_reflows_bleed() {
+        let lib = lib_with(3);
+        let mut p = diy(&lib); // 8 pages: [_,1] [2,3] [4,5] [6,7] [8,_]
+        let s1 = p.spreads[1].id.clone();
+        // page 2 (left of spread 1): full bleed photo + text; page 3 grey bg
+        apply_all(&mut p, &lib, &[
+            Op::ApplyTemplate { spread_id: s1.clone(), side: TemplateSide::Left, template_id: "full-bleed".into(), photo_ids: Some(vec!["ph_0".into()]) },
+            Op::AddText { spread_id: s1.clone(), x: 40.0, y: 40.0, w: 200.0, h: 40.0, text: "Hello".into(), rotation: None, font: None, bold: None, italic: None, size: None, color: None, align: None, line_height: None },
+            Op::SetBackground { spread_id: s1.clone(), color: Some("#333333".into()), side: Some(Side::Right) },
+        ])
+        .unwrap();
+        let w = p.format.width;
+        let b = p.format.bleed;
+        // Move page 2 to position 3: it becomes a right page, page 3 becomes page 2.
+        apply(&mut p, &lib, &Op::MovePage { from: 2, to: 3 }).unwrap();
+        let s = &p.spreads[1];
+        let photo = s.frames.iter().find(|f| f.photo_id.is_some()).unwrap();
+        assert!((photo.x - w).abs() < 1e-9, "starts at the gutter");
+        assert!((photo.w - (w + b)).abs() < 1e-9, "bleeds off the new outside edge");
+        let text = s.frames.iter().find(|f| f.is_text()).unwrap();
+        assert!((text.x - (w + 40.0)).abs() < 1e-9);
+        assert_eq!(s.background_left.as_deref(), Some("#333333"));
+        assert_eq!(s.background_right, None);
+        // and back again restores the original geometry
+        apply(&mut p, &lib, &Op::MovePage { from: 3, to: 2 }).unwrap();
+        let photo = p.spreads[1].frames.iter().find(|f| f.photo_id.is_some()).unwrap();
+        assert!((photo.x + b).abs() < 1e-9 && (photo.w - (w + b)).abs() < 1e-9);
+        assert_eq!(p.spreads[1].background_right.as_deref(), Some("#333333"));
+        // moving page 1 to the end
+        apply(&mut p, &lib, &Op::MovePage { from: 1, to: 8 }).unwrap();
+        assert_eq!(p.page_count(), 8);
+    }
+
+    #[test]
+    fn text_frames_survive_templates_and_reject_photos() {
+        let lib = lib_with(2);
+        let mut p = diy(&lib);
+        let sid = p.spreads[2].id.clone();
+        let r = apply(&mut p, &lib, &Op::AddText { spread_id: sid.clone(), x: 300.0, y: 40.0, w: 200.0, h: 40.0, text: "Title".into(), rotation: None, font: Some("caveat".into()), bold: Some(true), italic: None, size: Some(30.0), color: Some("#aa0000".into()), align: None, line_height: None }).unwrap();
+        let fid = r["frameId"].as_str().unwrap().to_string();
+        apply(&mut p, &lib, &Op::ApplyTemplate { spread_id: sid.clone(), side: TemplateSide::Right, template_id: "grid-4".into(), photo_ids: None }).unwrap();
+        assert!(p.frame(&fid).is_some());
+        assert!(apply(&mut p, &lib, &Op::PlacePhoto { frame_id: fid.clone(), photo_id: "ph_0".into() }).is_err());
+        assert!(apply(&mut p, &lib, &Op::UpdateText { frame_id: fid.clone(), text: None, font: Some("comic-sans".into()), bold: None, italic: None, size: None, color: None, align: None, line_height: None }).is_err());
+        apply(&mut p, &lib, &Op::AutoFill { spread_ids: None, photo_ids: None }).unwrap();
+        assert!(p.frame(&fid).unwrap().1.photo_id.is_none());
     }
 
     #[test]

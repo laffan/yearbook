@@ -49,6 +49,19 @@ export interface Crop {
   rotation: number;
 }
 
+export type TextAlign = "left" | "center" | "right";
+
+export interface TextContent {
+  text: string;
+  font: string;
+  bold: boolean;
+  italic: boolean;
+  size: number;
+  color: string;
+  align: TextAlign;
+  lineHeight: number;
+}
+
 export interface Frame {
   id: string;
   x: number;
@@ -58,12 +71,20 @@ export interface Frame {
   rotation: number;
   photoId?: string | null;
   crop: Crop;
+  /** Present for text boxes. */
+  text?: TextContent | null;
 }
 
 export interface Spread {
   id: string;
   frames: Frame[];
   background?: string | null;
+  backgroundLeft?: string | null;
+  backgroundRight?: string | null;
+}
+
+export interface Settings {
+  layout: { margin: number; gap: number };
 }
 
 export interface DiySettings {
@@ -248,11 +269,23 @@ export type Op =
       crop?: Crop;
     }
   | { op: "placePhoto"; frameId: string; photoId: string }
+  | ({
+      op: "addText";
+      spreadId: string;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      text: string;
+      rotation?: number;
+    } & Partial<Omit<TextContent, "text">>)
+  | ({ op: "updateText"; frameId: string } & Partial<TextContent>)
+  | { op: "movePage"; from: number; to: number }
   | { op: "swapPhotos"; a: string; b: string }
   | { op: "clearFrame"; frameId: string }
   | { op: "deleteFrame"; frameId: string }
   | { op: "arrangeFrame"; frameId: string; to: "front" | "back" | "forward" | "backward" }
-  | { op: "setBackground"; spreadId: string; color?: string | null }
+  | { op: "setBackground"; spreadId: string; color?: string | null; side?: "left" | "right" }
   | { op: "addPhotos"; photoIds: string[] }
   | { op: "removePhotos"; photoIds: string[] }
   | { op: "rename"; name: string }

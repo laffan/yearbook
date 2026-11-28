@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { call, importPaths, onFileDrop, pickAndImport, thumbUrl } from "../lib/api";
 import type { Photo } from "../lib/types";
 import { useStore } from "../store";
-import { sortPhotos, SortControl, type SortKey } from "./PhotoPanel";
+import { sortPhotos, SortControl, withDateHeaders, type SortKey } from "./PhotoPanel";
 import { Icon } from "./ui";
 
 export function AlbumView({ albumId }: { albumId: string }) {
@@ -107,7 +107,16 @@ export function AlbumView({ albumId }: { albumId: string }) {
         </div>
       ) : (
         <div className="album-grid">
-          {list.map((p) => (
+          {withDateHeaders(list, sort.key).map((item) => {
+            if (item.kind !== "photo") {
+              return (
+                <div key={item.key} className={`date-header ${item.kind}`}>
+                  {item.label}
+                </div>
+              );
+            }
+            const p = item.photo;
+            return (
             <button
               key={p.id}
               className={`album-photo ${selected.has(p.id) ? "selected" : ""}`}
@@ -122,7 +131,8 @@ export function AlbumView({ albumId }: { albumId: string }) {
               <img src={thumbUrl(p.id)} alt={p.filename} loading="lazy" draggable={false} />
               <span className="photo-name">{p.filename}</span>
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
       <div className="album-footer">

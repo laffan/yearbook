@@ -156,6 +156,16 @@ pub struct LayoutPrefs {
     pub gap: f64,
 }
 
+/// App-wide preferences stored in `settings.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    /// Default edge margin and gap between photos for templates; new
+    /// projects start with these.
+    #[serde(default)]
+    pub layout: LayoutPrefs,
+}
+
 impl Default for LayoutPrefs {
     fn default() -> Self {
         Self { margin: 36.0, gap: 9.0 }
@@ -191,8 +201,71 @@ impl Crop {
     }
 }
 
-/// A photo slot ("template space"). Geometry is in spread coordinates: the
-/// origin is the top-left trim corner of the left page (or of the cover).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// Text content of a text frame. Lines wrap at the frame width (see
+/// `text::layout`); text is not clipped to the frame height.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextContent {
+    pub text: String,
+    /// Font family id (see `text::FAMILIES`), e.g. `lato`.
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    /// Font size in points.
+    #[serde(default = "default_text_size")]
+    pub size: f64,
+    #[serde(default = "default_text_color")]
+    pub color: String,
+    #[serde(default)]
+    pub align: TextAlign,
+    /// Line spacing as a multiple of the font size.
+    #[serde(default = "default_line_height")]
+    pub line_height: f64,
+}
+
+fn default_font() -> String {
+    "lato".into()
+}
+fn default_text_size() -> f64 {
+    24.0
+}
+fn default_text_color() -> String {
+    "#222222".into()
+}
+fn default_line_height() -> f64 {
+    1.25
+}
+
+impl Default for TextContent {
+    fn default() -> Self {
+        TextContent {
+            text: String::new(),
+            font: default_font(),
+            bold: false,
+            italic: false,
+            size: default_text_size(),
+            color: default_text_color(),
+            align: TextAlign::Center,
+            line_height: default_line_height(),
+        }
+    }
+}
+
+/// A photo slot ("template space") or, when `text` is set, a text box.
+/// Geometry is in spread coordinates: the origin is the top-left trim corner
+/// of the left page (or of the cover).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Frame {
@@ -208,9 +281,21 @@ pub struct Frame {
     pub photo_id: Option<String>,
     #[serde(default = "Crop::reset")]
     pub crop: Crop,
+    /// Present for text frames (which never hold a photo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<TextContent>,
 }
 
 impl Frame {
+    pub fn is_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// An empty photo slot (not a text box).
+    pub fn is_empty_slot(&self) -> bool {
+        self.photo_id.is_none() && self.text.is_none()
+    }
+
     pub fn rect(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
     }
@@ -232,6 +317,23 @@ pub struct Spread {
     /// Background colour as `#rrggbb`. `None` means white.
     #[serde(default)]
     pub background: Option<String>,
+    /// Per-page overrides of `background` (interior spreads only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_left: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_right: Option<String>,
+}
+
+impl Spread {
+    pub fn new(id: String) -> Spread {
+        Spread { id, frames: vec![], background: None, background_left: None, background_right: None }
+    }
+
+    /// Background of one page of the spread (`left == true` for the left page).
+    pub fn page_background(&self, left: bool) -> Option<&String> {
+        let o = if left { &self.background_left } else { &self.background_right };
+        o.as_ref().or(self.background.as_ref())
+    }
 }
 
 /// Cover geometry the cover frames were last laid out against. Used to

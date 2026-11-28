@@ -16,6 +16,7 @@ pub mod placement;
 pub mod preview;
 pub mod store;
 pub mod templates;
+pub mod text;
 
 pub use error::{Error, Result};
 

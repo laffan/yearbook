@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { call } from "../lib/api";
+import { fromPt, toPt } from "../lib/geometry";
 import type { TemplateInfo } from "../lib/types";
 import { useStore } from "../store";
 import { Modal, Segmented } from "./ui";
@@ -24,6 +26,90 @@ function TemplateThumb({ t, aspect, selected, onClick }: { t: TemplateInfo | nul
       </div>
       <span>{t ? t.name : "Blank"}</span>
     </button>
+  );
+}
+
+/**
+ * Edge margin and gap between photos used by templates. Changes apply to
+ * this book and are saved as the default for new books.
+ */
+function SpacingSettings() {
+  const { project, apply, units } = useStore();
+  const [margin, setMargin] = useState(project?.layout.margin ?? 36);
+  const [gap, setGap] = useState(project?.layout.gap ?? 9);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  if (!project) return null;
+  const save = (m: number, g: number) => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      void apply([{ op: "setLayoutPrefs", margin: m, gap: g }]);
+      void call("settings.set", { layout: { margin: m, gap: g } });
+    }, 300);
+  };
+  const fmt = (pt: number) => Number(fromPt(pt, units).toFixed(units === "mm" ? 1 : 3));
+  const step = units === "mm" ? 1 : 0.0625;
+  const maxMargin = Math.min(project.format.width, project.format.height) / 3;
+  return (
+    <div className="spacing-settings">
+      <label>
+        <span>Edge margin</span>
+        <input
+          type="range"
+          min={0}
+          max={maxMargin}
+          step={0.5}
+          value={margin}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            setMargin(v);
+            save(v, gap);
+          }}
+        />
+        <input
+          type="number"
+          className="text-input narrow"
+          min={0}
+          step={step}
+          value={fmt(margin)}
+          onChange={(e) => {
+            const v = Math.max(0, toPt(Number(e.target.value), units));
+            setMargin(v);
+            save(v, gap);
+          }}
+        />
+        <small>{units}</small>
+      </label>
+      <label>
+        <span>Gap between photos</span>
+        <input
+          type="range"
+          min={0}
+          max={72}
+          step={0.5}
+          value={gap}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            setGap(v);
+            save(margin, v);
+          }}
+        />
+        <input
+          type="number"
+          className="text-input narrow"
+          min={0}
+          step={step}
+          value={fmt(gap)}
+          onChange={(e) => {
+            const v = Math.max(0, toPt(Number(e.target.value), units));
+            setGap(v);
+            save(margin, v);
+          }}
+        />
+        <small>{units}</small>
+      </label>
+      <small className="hint">Used for new layouts in this book and saved as your default for new books.</small>
+    </div>
   );
 }
 
@@ -95,6 +181,7 @@ export function TemplatePicker({
         </>
       }
     >
+      <SpacingSettings />
       <Segmented
         value={kind}
         onChange={setKind}

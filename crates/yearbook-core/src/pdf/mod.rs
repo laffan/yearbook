@@ -14,7 +14,9 @@ mod marks;
 
 use std::path::{Path, PathBuf};
 
-use pdf_writer::types::{OutputIntentSubtype, TrappingStatus};
+use std::collections::BTreeMap;
+
+use pdf_writer::types::{CidFontType, FontFlags, OutputIntentSubtype, SystemInfo, TrappingStatus, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect as PRect, Ref, Str, TextStr};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -26,6 +28,7 @@ use crate::layout::{self, Side};
 use crate::model::*;
 use crate::placement;
 use crate::store::Store;
+use crate::text;
 
 pub type Progress<'a> = &'a (dyn Fn(f64, &str) + Sync);
 
@@ -45,6 +48,8 @@ struct Region<'a> {
     spread: &'a Spread,
     /// Area in spread coordinates (becomes the MediaBox / form BBox).
     media: Rect,
+    /// Paper colour for this page (`#rrggbb`), if any.
+    background: Option<String>,
     /// Human label for warnings ("page 3", "cover").
     label: String,
 }
@@ -52,6 +57,7 @@ struct Region<'a> {
 struct Rendered {
     content: Vec<u8>,
     images: Vec<(String, Ref)>,
+    fonts: Vec<(String, Ref)>,
     w: f64,
     h: f64,
 }
@@ -72,6 +78,8 @@ struct Writer {
     icc: Ref,
     font: Ref,
     font_used: bool,
+    /// Embedded text fonts: FONT_FILES index -> (font ref, used glyph -> char).
+    text_fonts: BTreeMap<usize, (Ref, BTreeMap<u16, char>)>,
 }
 
 impl Writer {
@@ -88,6 +96,7 @@ impl Writer {
             icc: Ref::new(1),
             font: Ref::new(1),
             font_used: false,
+            text_fonts: BTreeMap::new(),
         };
         w.page_tree = w.alloc();
         w.icc = w.alloc();
@@ -107,6 +116,99 @@ impl Writer {
         r
     }
 
+    /// Reference to an embedded text font (written in `finish`).
+    fn text_font(&mut self, index: usize) -> Ref {
+        if let Some((r, _)) = self.text_fonts.get(&index) {
+            return *r;
+        }
+        let r = self.alloc();
+        self.text_fonts.insert(index, (r, BTreeMap::new()));
+        r
+    }
+
+    /// Glyph-id string for `s`, recording glyphs for the ToUnicode map.
+    fn encode_text(&mut self, index: usize, s: &str) -> Vec<u8> {
+        let m = text::metrics(index);
+        let used = &mut self.text_fonts.get_mut(&index).expect("font registered").1;
+        let mut out = Vec::with_capacity(s.len() * 2);
+        for c in s.chars() {
+            let g = m.glyph(c);
+            used.entry(g).or_insert(c);
+            out.extend(g.to_be_bytes());
+        }
+        out
+    }
+
+    fn write_text_fonts(&mut self) {
+        let fonts = std::mem::take(&mut self.text_fonts);
+        for (index, (type0, used)) in fonts {
+            let ff = &text::FONT_FILES[index];
+            let m = text::metrics(index);
+            let cid = self.alloc();
+            let desc = self.alloc();
+            let file = self.alloc();
+            let cmap = self.alloc();
+            let base = Name(ff.ps_name.as_bytes());
+            let info = SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"Identity"), supplement: 0 };
+            self.pdf
+                .type0_font(type0)
+                .base_font(base)
+                .encoding_predefined(Name(b"Identity-H"))
+                .descendant_font(cid)
+                .to_unicode(cmap);
+            let mut c = self.pdf.cid_font(cid);
+            c.subtype(CidFontType::Type2);
+            c.base_font(base);
+            c.system_info(info);
+            c.font_descriptor(desc);
+            c.default_width(m.advance_1000(0));
+            c.cid_to_gid_map_predefined(Name(b"Identity"));
+            c.widths().consecutive(0, (0..m.num_glyphs).map(|g| m.advance_1000(g)));
+            c.finish();
+            let k = 1000.0 / m.units_per_em;
+            let mut flags = FontFlags::SYMBOLIC;
+            if ff.italic {
+                flags |= FontFlags::ITALIC;
+            }
+            if ff.family == "libre-baskerville" || ff.family == "playfair-display" {
+                flags |= FontFlags::SERIF;
+            }
+            if ff.family == "courier-prime" {
+                flags |= FontFlags::FIXED_PITCH;
+            }
+            if ff.family == "caveat" {
+                flags |= FontFlags::SCRIPT;
+            }
+            self.pdf
+                .font_descriptor(desc)
+                .name(base)
+                .flags(flags)
+                .bbox(PRect::new(
+                    (m.bbox[0] * k) as f32,
+                    (m.bbox[1] * k) as f32,
+                    (m.bbox[2] * k) as f32,
+                    (m.bbox[3] * k) as f32,
+                ))
+                .italic_angle(m.italic_angle as f32)
+                .ascent((m.ascender * k) as f32)
+                .descent((m.descender * k) as f32)
+                .cap_height((m.cap_height * k) as f32)
+                .stem_v(if ff.bold { 140.0 } else { 80.0 })
+                .font_file2(file);
+            let data = miniz_oxide::deflate::compress_to_vec_zlib(ff.data, 6);
+            self.pdf
+                .stream(file, &data)
+                .filter(Filter::FlateDecode)
+                .pair(Name(b"Length1"), ff.data.len() as i32);
+            let mut uni = UnicodeCmap::new(Name(b"Yearbook-UTF16"), info);
+            for (g, ch) in used {
+                uni.pair(g, ch);
+            }
+            let bytes = uni.finish();
+            self.pdf.cmap(cmap, &bytes).name(Name(b"Yearbook-UTF16")).system_info(info);
+        }
+    }
+
     fn write_image(&mut self, p: &Prepared) -> Ref {
         let r = self.alloc();
         let icc = self.icc;
@@ -120,12 +222,14 @@ impl Writer {
         r
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_page(
         &mut self,
         w: f64,
         h: f64,
         content: &[u8],
         xobjects: &[(String, Ref)],
+        text_fonts: &[(String, Ref)],
         trim: Option<Rect>,
         with_font: bool,
     ) {
@@ -161,8 +265,15 @@ impl Writer {
             }
             xo.finish();
         }
-        if with_font {
-            res.fonts().pair(Name(b"F1"), font);
+        if with_font || !text_fonts.is_empty() {
+            let mut fd = res.fonts();
+            if with_font {
+                fd.pair(Name(b"F1"), font);
+            }
+            for (name, r) in text_fonts {
+                fd.pair(Name(name.as_bytes()), *r);
+            }
+            fd.finish();
         }
         res.finish();
         page.finish();
@@ -187,12 +298,20 @@ impl Writer {
             }
             xo.finish();
         }
+        if !r.fonts.is_empty() {
+            let mut fd = res.fonts();
+            for (name, rf) in &r.fonts {
+                fd.pair(Name(name.as_bytes()), *rf);
+            }
+            fd.finish();
+        }
         res.finish();
         form.finish();
         id
     }
 
     fn finish(mut self, title: &str, pdfx: bool) -> Vec<u8> {
+        self.write_text_fonts();
         let catalog_id = self.alloc();
         let info_id = self.alloc();
         let tree = self.page_tree;
@@ -390,21 +509,26 @@ fn render_regions(
         for (ri, region) in chunk.iter().enumerate() {
             let mut content = Content::new();
             let to_pdf = region_to_pdf(&region.media);
-            if let Some(rgb) = region.spread.background.as_deref().and_then(hex_to_rgb) {
+            if let Some(rgb) = region.background.as_deref().and_then(hex_to_rgb) {
                 content.set_fill_color_space(Name(b"CS0"));
                 content.set_fill_color(rgb);
                 content.rect(0.0, 0.0, region.media.w as f32, region.media.h as f32);
                 content.fill_nonzero();
             }
             let mut images = vec![];
-            let mut items = std::mem::take(&mut per_region[ri]);
-            items.sort_by_key(|(fi, _)| *fi);
-            for (fi, prep) in items {
-                let frame = &region.spread.frames[fi];
+            let mut fonts: Vec<(String, Ref)> = vec![];
+            let mut prepared: BTreeMap<usize, Prepared> = std::mem::take(&mut per_region[ri]).into_iter().collect();
+            // Draw frames in stacking order so text and photos overlap correctly.
+            for (fi, frame) in region.spread.frames.iter().enumerate() {
+                let frame_to_pdf = placement::frame_to_spread(frame).then(&to_pdf);
+                if let Some(t) = &frame.text {
+                    draw_text(w, &mut content, &mut fonts, t, frame, &frame_to_pdf);
+                    continue;
+                }
+                let Some(prep) = prepared.remove(&fi) else { continue };
                 let img_ref = w.write_image(&prep);
                 let name = format!("Im{}", images.len());
                 images.push((name.clone(), img_ref));
-                let frame_to_pdf = placement::frame_to_spread(frame).then(&to_pdf);
                 content.save_state();
                 content.transform(frame_to_pdf.to_array());
                 content.rect(0.0, 0.0, frame.w as f32, frame.h as f32);
@@ -414,13 +538,13 @@ fn render_regions(
                 content.x_object(Name(name.as_bytes()));
                 content.restore_state();
             }
-            let empty = region.spread.frames.iter().filter(|f| f.photo_id.is_none()).count();
+            let empty = region.spread.frames.iter().filter(|f| f.is_empty_slot()).count();
             if empty > 0 {
                 let visible = region
                     .spread
                     .frames
                     .iter()
-                    .filter(|f| f.photo_id.is_none())
+                    .filter(|f| f.is_empty_slot())
                     .any(|f| f.rect().intersect(&region.media).is_some());
                 if visible {
                     warnings.push(format!("{}: has empty photo frames (they print blank)", region.label));
@@ -429,12 +553,52 @@ fn render_regions(
             out.push(Rendered {
                 content: content.finish().into_vec(),
                 images,
+                fonts,
                 w: region.media.w,
                 h: region.media.h,
             });
         }
     }
     Ok(out)
+}
+
+/// Draw a text frame. `frame_to_pdf` maps frame-local points (y down) to
+/// the PDF page.
+fn draw_text(
+    w: &mut Writer,
+    content: &mut Content,
+    fonts: &mut Vec<(String, Ref)>,
+    t: &TextContent,
+    frame: &Frame,
+    frame_to_pdf: &Affine,
+) {
+    if t.text.trim().is_empty() {
+        return;
+    }
+    let index = text::font_index(&t.font, t.bold, t.italic);
+    let font_ref = w.text_font(index);
+    let name = format!("T{index}");
+    if !fonts.iter().any(|(n, _)| n == &name) {
+        fonts.push((name.clone(), font_ref));
+    }
+    let rgb = hex_to_rgb(&t.color).unwrap_or([0.0, 0.0, 0.0]);
+    content.save_state();
+    content.transform(frame_to_pdf.to_array());
+    content.set_fill_color_space(Name(b"CS0"));
+    content.set_fill_color(rgb);
+    content.begin_text();
+    content.set_font(Name(name.as_bytes()), t.size as f32);
+    for line in text::layout(t, frame.w) {
+        if line.text.is_empty() {
+            continue;
+        }
+        // The frame space is y-down; flip text back upright.
+        content.set_text_matrix([1.0, 0.0, 0.0, -1.0, line.x as f32, line.baseline as f32]);
+        let bytes = w.encode_text(index, &line.text);
+        content.show(Str(&bytes));
+    }
+    content.end_text();
+    content.restore_state();
 }
 
 fn safe_name(name: &str) -> String {
@@ -463,6 +627,7 @@ fn interior_regions(project: &Project) -> Vec<Region<'_>> {
         .map(|pg| Region {
             spread: &project.spreads[pg.spread_index],
             media: pg.bleed,
+            background: project.spreads[pg.spread_index].page_background(pg.side == Side::Left).cloned(),
             label: format!("Page {}", pg.number),
         })
         .collect()
@@ -516,7 +681,7 @@ pub fn export_blurb(
     for (pg, r) in layout::pages(project).iter().zip(rendered.iter()) {
         let trim_x = if pg.side == Side::Left { bleed } else { 0.0 };
         let trim = Rect::new(trim_x, bleed, project.format.width, project.format.height);
-        w.add_page(r.w, r.h, &r.content, &r.images, Some(trim), false);
+        w.add_page(r.w, r.h, &r.content, &r.images, &r.fonts, Some(trim), false);
     }
     let bytes = w.finish(&format!("{} - interior", project.name), true);
     report.files.push(write_file(out_dir, &format!("{base} - interior.pdf"), &bytes)?);
@@ -526,14 +691,14 @@ pub fn export_blurb(
     progress(0.88, "Rendering cover");
     let geom = crate::blurb::cover_geometry(&b.product, b.cover, &b.paper, project.page_count())
         .ok_or_else(|| Error::invalid("this product has no such cover"))?;
-    let empty = Spread { id: "cover".into(), frames: vec![], background: None };
+    let empty = Spread::new("cover".into());
     let cover = project.cover.as_ref().unwrap_or(&empty);
     let mut w = Writer::new(true);
-    let region = Region { spread: cover, media: geom.bleed_rect(), label: "Cover".into() };
+    let region = Region { spread: cover, media: geom.bleed_rect(), background: cover.background.clone(), label: "Cover".into() };
     let rendered = render_regions(&mut w, &ctx, &[region], &mut report.warnings, progress, (0.88, 0.98))?;
     let r = &rendered[0];
     let trim = Rect::new(geom.bleed, geom.bleed, geom.width, geom.height);
-    w.add_page(r.w, r.h, &r.content, &r.images, Some(trim), false);
+    w.add_page(r.w, r.h, &r.content, &r.images, &r.fonts, Some(trim), false);
     let bytes = w.finish(&format!("{} - cover", project.name), true);
     report.files.push(write_file(out_dir, &format!("{base} - cover.pdf"), &bytes)?);
     progress(1.0, "Done");
@@ -779,7 +944,7 @@ pub fn export_diy(
                 if rotate {
                     c.restore_state();
                 }
-                w.add_page(sw, sh, &c.finish().into_vec(), &xobjects, None, with_font);
+                w.add_page(sw, sh, &c.finish().into_vec(), &xobjects, &[], None, with_font);
             }
         }
         Imposition::Single => {
@@ -805,7 +970,7 @@ pub fn export_diy(
                 if s.labels {
                     marks::label(&mut c, trim.x, (trim.y - b - 22.0).max(4.0), &format!("{title}  -  page {}", pg.number));
                 }
-                w.add_page(sw, sh, &c.finish().into_vec(), &[("P0".into(), *form)], None, s.labels);
+                w.add_page(sw, sh, &c.finish().into_vec(), &[("P0".into(), *form)], &[], None, s.labels);
             }
         }
     }
@@ -820,7 +985,7 @@ pub fn export_diy(
     if let (Some(cover), Some(geom)) = (project.cover.as_ref(), layout::cover_geometry(project)) {
         progress(0.9, "Rendering cover");
         let mut w = Writer::new(false);
-        let region = Region { spread: cover, media: geom.bleed_rect(), label: "Cover".into() };
+        let region = Region { spread: cover, media: geom.bleed_rect(), background: cover.background.clone(), label: "Cover".into() };
         let r = render_regions(&mut w, &ctx, &[region], &mut report.warnings, progress, (0.9, 0.98))?
             .pop()
             .unwrap();
@@ -842,7 +1007,7 @@ pub fn export_diy(
         if s.labels {
             marks::label(&mut c, trim.x, 6.0, &format!("{title}  -  cover  -  spine {:.3} in", geom.spine.w / 72.0));
         }
-        w.add_page(cw, ch, &c.finish().into_vec(), &[("C0".into(), form)], None, s.labels);
+        w.add_page(cw, ch, &c.finish().into_vec(), &[("C0".into(), form)], &[], None, s.labels);
         let bytes = w.finish(&format!("{} - cover", project.name), false);
         report.files.push(write_file(out_dir, &format!("{base} - cover.pdf"), &bytes)?);
     }

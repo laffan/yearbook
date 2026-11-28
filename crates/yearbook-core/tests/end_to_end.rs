@@ -69,6 +69,13 @@ fn import_layout_and_export_both_targets() {
     assert_eq!(r["canUndo"], true);
 
     let out = tmp.path().join("out");
+    call(
+        &api,
+        "project.apply",
+        json!({"projectId": pid, "ops": [
+            {"op": "addText", "spreadId": cover, "x": 520, "y": 60, "w": 420, "h": 60, "text": "Summer — été 2026", "font": "playfair-display", "size": 32}
+        ]}),
+    );
     let rep = call(&api, "export.pdf", json!({"projectId": pid, "outDir": out.join("blurb").display().to_string()}));
     let files: Vec<String> = serde_json::from_value(rep["files"].clone()).unwrap();
     assert_eq!(files.len(), 2);
@@ -80,6 +87,10 @@ fn import_layout_and_export_both_targets() {
     assert!(text.contains("/MediaBox [0 0 495 495]"), "6.875 x 6.875 in interior pages");
     let cover_pdf = std::fs::read(&files[1]).unwrap();
     assert_eq!(page_count(&cover_pdf), 1);
+    let cover_text = String::from_utf8_lossy(&cover_pdf);
+    assert!(cover_text.contains("/FontFile2"), "text font is embedded");
+    assert!(cover_text.contains("/PlayfairDisplay-Regular"));
+    assert!(cover_text.contains("/ToUnicode"));
     // 13.806 x 6.875 in softcover at 20 pages
     assert!(String::from_utf8_lossy(&cover_pdf).contains("/MediaBox [0 0 994.032 495]"));
 

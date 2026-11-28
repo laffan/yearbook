@@ -320,6 +320,23 @@ impl Store {
         Ok(())
     }
 
+    // -- settings ----------------------------------------------------------
+
+    /// App-wide preferences (persist between sessions; shared with agents).
+    pub fn load_settings(&self) -> Result<Settings> {
+        let p = self.root.join("settings.json");
+        if !p.exists() {
+            return Ok(Settings::default());
+        }
+        let s = fs::read_to_string(&p).map_err(|e| Error::io(&p, e))?;
+        Ok(serde_json::from_str(&s).unwrap_or_default())
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        let _g = self.lock()?;
+        write_atomic(&self.root.join("settings.json"), &serde_json::to_vec_pretty(settings)?)
+    }
+
     // -- projects ----------------------------------------------------------
 
     pub fn list_projects(&self) -> Result<Vec<ProjectSummary>> {

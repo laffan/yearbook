@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { call, importPaths, onFileDrop } from "../lib/api";
 import { spreadLabel } from "../lib/geometry";
 import type { Op } from "../lib/types";
-import { currentSpread, localWrites, useStore } from "../store";
+import { layout } from "../lib/fonts";
+import { pageTrim } from "../lib/geometry";
+import { textHeight } from "../lib/text";
+import { currentSpread, DEFAULT_COLUMNS, localWrites, useStore } from "../store";
+import { SpreadsOverview } from "./SpreadsOverview";
+import { TextToolbar } from "./TextToolbar";
 import { ExportPanel } from "./ExportPanel";
 import { PhotoPanel } from "./PhotoPanel";
 import { SpreadCanvas } from "./SpreadCanvas";
@@ -14,11 +19,13 @@ const SWATCHES = ["#ffffff", "#f5f1ea", "#e8e4dc", "#d9e2ec", "#1f2937", "#11111
 
 export function Editor() {
   const store = useStore();
-  const { project, info, canUndo, canRedo, undo, redo, apply, go, selectedFrameId, maskFrameId, select, enterMask, toast } = store;
+  const { project, info, canUndo, canRedo, undo, redo, apply, go, selectedFrameId, maskFrameId, select, enterMask, toast, columns, setColumns, setEditingText } = store;
   const spread = useStore(currentSpread);
   const [exportOpen, setExportOpen] = useState(false);
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [bgOpen, setBgOpen] = useState(false);
+  const [bgSide, setBgSide] = useState<"spread" | "left" | "right">("spread");
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const [name, setName] = useState(project?.name ?? "");
   const revRef = useRef(project?.revision ?? 0);
 
@@ -105,8 +112,12 @@ export function Editor() {
         return;
       }
       if (e.key === "Enter") {
-        if (s.maskFrameId) s.enterMask(null);
-        else s.enterMask(fid);
+        const fr = s.project?.spreads.concat(s.project.cover ? [s.project.cover] : []).flatMap((x) => x.frames).find((x) => x.id === fid);
+        if (fr?.text) {
+          e.preventDefault();
+          s.setEditingText(fid);
+        } else if (s.maskFrameId) s.enterMask(null);
+        else if (fr?.photoId) s.enterMask(fid);
         return;
       }
       const step = e.shiftKey ? 9 : 1;
@@ -129,6 +140,52 @@ export function Editor() {
   const pagesLabel = isCover ? "Cover" : index === 0 || index === n - 1 ? `Page ${spreadLabel(n, index)}` : `Pages ${spreadLabel(n, index)}`;
 
   const frameOps = (op: Op) => void apply([op]);
+
+  async function addText() {
+    if (!project || !spread) return;
+    // Centre a text box on the right page (left on the last spread, front on the cover).
+    let area: { x: number; y: number; w: number; h: number };
+    if (isCover && info?.cover) area = info.cover.front;
+    else area = pageTrim(project.format, index === n - 1 ? "left" : "right");
+    const t = { text: "Your text", font: "lato", bold: false, italic: false, size: 28, color: "#222222", align: "center" as const, lineHeight: 1.25 };
+    const w = area.w * 0.7;
+    const h = textHeight(layout(t, w), t) + 4;
+    const r = await apply([{ op: "addText", spreadId: spread.id, x: area.x + (area.w - w) / 2, y: area.y + area.h * 0.42, w, h, ...t }]);
+    const id = r?.[0]?.frameId as string | undefined;
+    if (id) {
+      select(id);
+      setEditingText(id);
+    }
+  }
+
+  const bothPages = !isCover && index > 0 && index < n - 1;
+  const bgTarget = bothPages ? bgSide : "spread";
+  const currentBg =
+    (bgTarget === "left" ? spread.backgroundLeft : bgTarget === "right" ? spread.backgroundRight : null) ?? spread.background ?? "#ffffff";
+  const setBg = (color: string | null) =>
+    apply([{ op: "setBackground", spreadId: spread.id, color, ...(bgTarget === "spread" ? {} : { side: bgTarget }) }]);
+
+  function startResize(e: React.PointerEvent, which: "left" | "right") {
+    e.preventDefault();
+    const startX = e.clientX;
+    const start = { ...columns };
+    const move = (ev: PointerEvent) => {
+      const d = ev.clientX - startX;
+      setColumns(
+        which === "left"
+          ? { ...start, left: Math.min(520, Math.max(150, start.left + d)) }
+          : { ...start, right: Math.min(420, Math.max(110, start.right - d)) },
+      );
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("col-resizing");
+    };
+    document.body.classList.add("col-resizing");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
 
   return (
     <div className="editor">
@@ -164,7 +221,27 @@ export function Editor() {
         </button>
       </header>
 
-      <div className="editor-body">
+      <div className="editor-body" style={{ gridTemplateColumns: `${columns.left}px 1fr ${columns.right}px` }}>
+        <div
+          className="col-splitter"
+          style={{ left: columns.left - 4 }}
+          onPointerDown={(e) => startResize(e, "left")}
+          onDoubleClick={() => setColumns({ ...columns, left: DEFAULT_COLUMNS.left })}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize photo column"
+          title="Drag to resize (double-click to reset)"
+        />
+        <div
+          className="col-splitter"
+          style={{ right: columns.right - 4 }}
+          onPointerDown={(e) => startResize(e, "right")}
+          onDoubleClick={() => setColumns({ ...columns, right: DEFAULT_COLUMNS.right })}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize spread navigator"
+          title="Drag to resize (double-click to reset)"
+        />
         <PhotoPanel />
         <main className="workspace">
           <div className="canvas-toolbar">
@@ -177,26 +254,36 @@ export function Editor() {
                 <Icon name="palette" size={16} /> Background
               </button>
               {bgOpen && (
-                <div className="popover swatches" onMouseLeave={() => setBgOpen(false)}>
-                  {SWATCHES.map((c) => (
-                    <button
-                      key={c}
-                      className={`swatch ${(spread.background ?? "#ffffff") === c ? "on" : ""}`}
-                      style={{ background: c }}
-                      aria-label={`Background ${c}`}
-                      onClick={() => apply([{ op: "setBackground", spreadId: spread.id, color: c === "#ffffff" ? null : c }])}
-                    />
-                  ))}
-                  <label className="swatch custom" title="Custom colour">
-                    <input
-                      type="color"
-                      value={spread.background ?? "#ffffff"}
-                      onChange={(e) => apply([{ op: "setBackground", spreadId: spread.id, color: e.target.value }])}
-                    />
-                  </label>
+                <div className="popover bg-popover" onMouseLeave={() => setBgOpen(false)}>
+                  {bothPages && (
+                    <div className="bg-target" role="radiogroup" aria-label="Apply background to">
+                      {(["spread", "left", "right"] as const).map((v) => (
+                        <button key={v} role="radio" aria-checked={bgSide === v} className={bgSide === v ? "on" : ""} onClick={() => setBgSide(v)}>
+                          {v === "spread" ? "Spread" : v === "left" ? "Left page" : "Right page"}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="swatches">
+                    {SWATCHES.map((c) => (
+                      <button
+                        key={c}
+                        className={`swatch ${currentBg === c ? "on" : ""}`}
+                        style={{ background: c }}
+                        aria-label={`Background ${c}`}
+                        onClick={() => setBg(c === "#ffffff" && bgTarget === "spread" ? null : c)}
+                      />
+                    ))}
+                    <label className="swatch custom" title="Custom colour">
+                      <input type="color" value={currentBg} onChange={(e) => setBg(e.target.value)} />
+                    </label>
+                  </div>
                 </div>
               )}
             </div>
+            <button className="btn small" onClick={addText} title="Add a text box">
+              <span className="text-icon">T</span> Text
+            </button>
             <button
               className="btn small"
               title="Fill empty frames with unused photos"
@@ -211,6 +298,11 @@ export function Editor() {
             <label className="check small">
               <input type="checkbox" checked={store.showGuides} onChange={(e) => store.setShowGuides(e.target.checked)} /> Guides
             </label>
+          </div>
+          {/* Always present so the canvas doesn't jump when the selection changes. */}
+          <div className="selection-row">
+            {!selected && <span className="hint">Select a photo or text box to edit it · double-click to crop a photo or edit text</span>}
+            {selected?.text && <TextToolbar frame={selected} />}
             <div className="spacer" />
             {selected && (
               <div className="frame-tools" role="toolbar" aria-label="Selected frame">
@@ -246,8 +338,9 @@ export function Editor() {
           </div>
           <SpreadCanvas />
         </main>
-        <SpreadNavigator />
+        <SpreadNavigator onOpenOverview={() => setOverviewOpen(true)} />
       </div>
+      {overviewOpen && <SpreadsOverview onClose={() => setOverviewOpen(false)} />}
 
       {exportOpen && <ExportPanel onClose={() => setExportOpen(false)} />}
       {layoutOpen && (
