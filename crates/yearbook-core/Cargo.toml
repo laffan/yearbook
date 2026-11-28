@@ -1,0 +1,21 @@
+[package]
+name = "yearbook-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Document model, storage, layout operations and PDF export for Yearbook"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif", "bmp", "rayon"] }
+kamadak-exif = "0.6"
+pdf-writer = "0.15"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+miniz_oxide = "0.8"
+rayon = "1"
+base64 = "0.22"
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

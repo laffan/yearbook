@@ -1,0 +1,16 @@
+[package]
+name = "yearbook-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "yearbook"
+path = "src/main.rs"
+
+[dependencies]
+yearbook-core = { path = "../yearbook-core" }
+serde.workspace = true
+serde_json.workspace = true
+tiny_http = "0.12"
+base64 = "0.22"

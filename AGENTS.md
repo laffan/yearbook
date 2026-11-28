@@ -1,0 +1,122 @@
+# Working with Yearbook as an AI agent
+
+Yearbook is a photo-book layout app (Tauri desktop app for macOS/iPad, plus a
+CLI). Agents can lay out books through the **MCP server** built into the
+`yearbook` CLI, or by calling the JSON API directly. Both operate on the same
+data directory as the desktop app, so a person can watch the layout change in
+the app while an agent works (the editor reloads within ~1.5 s and shows
+"Updated from another app").
+
+## Connecting
+
+Build the CLI once:
+
+```bash
+cargo build --release -p yearbook-cli
+```
+
+MCP client configuration (Claude Code `.mcp.json`, Claude Desktop, etc.):
+
+```json
+{
+  "mcpServers": {
+    "yearbook": {
+      "command": "/path/to/yearbook/target/release/yearbook",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Use `["--data-dir", "/some/dir", "mcp"]` (or `YEARBOOK_DATA_DIR`) to work on a
+library other than the app's default
+(`~/Library/Application Support/com.laffan.yearbook` on macOS,
+`~/.local/share/com.laffan.yearbook` on Linux).
+
+## Coordinate system
+
+* Units are PostScript points: 72 pt = 1 inch.
+* Origin is the top-left trim corner of the spread's **left** page; y grows
+  downward. A spread is `2 × page width` wide.
+* Spread 0 prints only its right half (page 1); the last spread prints only
+  its left half (the last page). Every other spread is two facing pages
+  (`2i`, `2i+1`). This matches how Blurb and folded signatures number pages.
+* Bleed extends beyond the trim on the top, bottom and outside edges. A
+  full-bleed photo frame on a right page is `x = W, y = -bleed,
+  w = W + bleed, h = H + 2·bleed`.
+* The cover (if any) is a separate spread laid out `[flap] back | spine |
+  front [flap]`; `get_print_info` returns its geometry.
+* MCP geometry tools accept `units` (`pt`, `in`, `mm`, `fraction`) and
+  `relative_to` (`spread`, `left`, `right`, `back`, `front`, `spine`), e.g.
+  `x: 0.1, y: 0.1, w: 0.8, h: 0.5, units: "fraction", relative_to: "right"`.
+
+## Frames and crops
+
+A frame ("template space") holds at most one photo. The photo is scaled to
+**cover** the frame at `zoom = 1`; `zoom > 1` enlarges it. `offset_x` /
+`offset_y` move the image centre by a fraction of the frame width/height
+(positive = right/down). `image_rotation` rotates the photo inside the frame;
+`rotation` rotates the frame itself.
+
+## Suggested workflow
+
+1. `list_projects` → `get_project` (page size, spreads, frame ids).
+2. `list_photos` (tray, with orientation and whether each photo is placed) and
+   `view_photos` to actually look at them before choosing.
+3. Build spreads: `add_spread` with `left_template` / `right_template` (or
+   `spread_template`) and `photo_ids` in reading order, or `apply_template`
+   on an existing spread. `list_templates` gives slot aspect ratios — match
+   landscape photos to wide slots.
+4. `render_spread` and look at the PNG (frames are numbered) before moving
+   on; refine with `update_frame`.
+5. `get_print_info` lists issues (e.g. Blurb page-count limits).
+   `export_pdf` writes the PDFs and reports low-resolution photos.
+
+Prefer a few deliberate operations over many tiny ones — each operation is an
+undo step in the app.
+
+## Raw operations
+
+`apply_ops` (MCP) and the API method `project.apply` take a list of ops,
+applied atomically. Field names are camelCase:
+
+| op | fields |
+| --- | --- |
+| `addSpread` | `index?`, `after?`, `spreadTemplate?`, `leftTemplate?`, `rightTemplate?`, `photoIds?` |
+| `duplicateSpread` / `deleteSpread` | `spreadId` |
+| `moveSpread` | `spreadId`, `index` |
+| `applyTemplate` | `spreadId`, `side` (`left`/`right`/`spread`/`back`/`front`), `templateId`, `photoIds?` |
+| `addFrame` | `spreadId`, `x`, `y`, `w`, `h`, `rotation?`, `photoId?` |
+| `updateFrame` | `frameId`, `x?`, `y?`, `w?`, `h?`, `rotation?`, `crop?` (`{zoom, x, y, rotation}`) |
+| `placePhoto` | `frameId`, `photoId` |
+| `swapPhotos` | `a`, `b` (frame ids) |
+| `clearFrame` / `deleteFrame` | `frameId` |
+| `arrangeFrame` | `frameId`, `to` (`front`/`back`/`forward`/`backward`) |
+| `setBackground` | `spreadId`, `color?` (`#rrggbb`) |
+| `addPhotos` / `removePhotos` | `photoIds` (project tray) |
+| `autoFill` | `spreadIds?`, `photoIds?` |
+| `rename` | `name` |
+| `setExport` | `diy?`, `blurb?` (full settings objects) |
+| `setBlurbOptions` | `cover?`, `paper?` |
+| `setBleed` (DIY only), `setLayoutPrefs` (`margin`, `gap`), `setCover` (DIY, `enabled`) | |
+
+## CLI
+
+```bash
+yearbook call project.list
+yearbook call project.apply '{"projectId":"pr_x","ops":[{"op":"autoFill"}]}'
+yearbook import ~/Pictures/trip --album "Trip"
+yearbook preview pr_x 3 spread.png
+yearbook export pr_x --target diy --out ~/Desktop/book
+```
+
+## For agents changing this repository
+
+* Rust core: `crates/yearbook-core` (model, ops, templates, Blurb specs, PDF,
+  preview, API). Run `cargo test -p yearbook-core`.
+* CLI / MCP / HTTP server: `crates/yearbook-cli`.
+* Tauri shell: `src-tauri`. UI: `src/` (React + TypeScript, `npm run
+  typecheck`). Geometry maths is mirrored in `src/lib/geometry.ts` and
+  `crates/yearbook-core/src/placement.rs` — change both together.
+* Blurb dimensions live in `crates/yearbook-core/src/blurb.rs` and
+  `blurb_spines.rs`; see `docs/blurb-specs.md` for where they came from.

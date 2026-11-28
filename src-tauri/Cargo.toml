@@ -1,0 +1,21 @@
+[package]
+name = "yearbook-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Yearbook photo book editor (Tauri shell)"
+
+[lib]
+name = "yearbook_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+yearbook-core = { path = "../crates/yearbook-core" }
+tauri = { version = "2.12", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.8"
+tauri-plugin-opener = "2.7"
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,673 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { previewUrl } from "../lib/api";
+import { registerDropTarget, useDnd } from "../lib/dnd";
+import {
+  clampCrop,
+  cropKeepingImage,
+  effectiveDpi,
+  frameContains,
+  imageScale,
+  rotatePoint,
+} from "../lib/geometry";
+import type { Crop, Frame, Photo } from "../lib/types";
+import { currentSpread, useStore } from "../store";
+import { FrameImage, spreadGeometry, SpreadView, type SpreadGeometry } from "./SpreadView";
+import { Icon } from "./ui";
+
+type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+const MIN_SIZE = 18;
+const SAFE_OUT = 18; // 0.25 in
+const SAFE_GUTTER = 45; // 0.625 in
+
+type Gesture =
+  | { kind: "move"; id: string; start: [number, number]; orig: Frame; moved: boolean }
+  | { kind: "resize"; id: string; handle: Handle; start: [number, number]; orig: Frame; mask: boolean }
+  | { kind: "rotate"; id: string; start: [number, number]; orig: Frame }
+  | { kind: "pan"; id: string; start: [number, number]; orig: Frame };
+
+interface Guide {
+  axis: "x" | "y";
+  at: number;
+}
+
+export function SpreadCanvas() {
+  const store = useStore();
+  const { project, info, photos, selectedFrameId, maskFrameId, apply, select, enterMask, showGuides, toast } = store;
+  const spread = useStore(currentSpread);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ w: 800, h: 500 });
+  const [zoom, setZoom] = useState(1);
+  const [drafts, setDraftsState] = useState<Record<string, Frame>>({});
+  const draftsRef = useRef<Record<string, Frame>>({});
+  const setDrafts = useCallback((fn: (d: Record<string, Frame>) => Record<string, Frame>) => {
+    draftsRef.current = fn(draftsRef.current);
+    setDraftsState(draftsRef.current);
+  }, []);
+  const [guides, setGuides] = useState<Guide[]>([]);
+  const gesture = useRef<Gesture | null>(null);
+  // Manual double-click/tap detection (pointer capture swallows dblclick).
+  const lastTap = useRef<{ id: string; t: number; x: number; y: number } | null>(null);
+  const drag = useDnd((s) => s.drag);
+
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    setBox({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+
+  // Drafts are cleared once the server state for that frame arrives.
+  useEffect(() => setDrafts(() => ({})), [project, setDrafts]);
+
+  const isCover = !!project?.cover && spread?.id === project.cover.id;
+  const index = project && spread ? project.spreads.findIndex((s) => s.id === spread.id) : 0;
+  const geom: SpreadGeometry | null = useMemo(
+    () => (project && spread ? spreadGeometry(project.format, project.spreads.length, index, info?.cover ?? null, isCover) : null),
+    [project, spread, index, info?.cover, isCover],
+  );
+
+  const fitScale = geom ? Math.min((box.w - 48) / (geom.w + 2 * geom.bleed), (box.h - 56) / (geom.h + 2 * geom.bleed)) : 1;
+  const scale = Math.max(0.05, fitScale * zoom);
+
+  const frames = useMemo(() => (spread ? spread.frames.map((f) => drafts[f.id] ?? f) : []), [spread, drafts]);
+
+  /** Client coordinates → spread points. */
+  const toPt = useCallback(
+    (clientX: number, clientY: number): [number, number] => {
+      const el = stageRef.current;
+      if (!el || !geom) return [0, 0];
+      const r = el.getBoundingClientRect();
+      return [(clientX - r.left) / scale - geom.bleed, (clientY - r.top) / scale - geom.bleed];
+    },
+    [geom, scale],
+  );
+
+  const frameAt = useCallback(
+    (x: number, y: number) => {
+      for (let i = frames.length - 1; i >= 0; i--) if (frameContains(frames[i], x, y)) return frames[i];
+      return null;
+    },
+    [frames],
+  );
+
+  // ---- dropping photos from the photo panel --------------------------------
+  const hoverFrameId = useMemo(() => {
+    if (!drag || !stageRef.current) return null;
+    const [x, y] = toPt(drag.x, drag.y);
+    return frameAt(x, y)?.id ?? null;
+  }, [drag, toPt, frameAt]);
+
+  useEffect(() => {
+    return registerDropTarget("canvas", (photoId, cx, cy) => {
+      if (!project || !spread || !geom) return;
+      const [x, y] = toPt(cx, cy);
+      const hit = frameAt(x, y);
+      if (hit) {
+        void apply([{ op: "placePhoto", frameId: hit.id, photoId }]).then(() => select(hit.id));
+        return;
+      }
+      const area = geom.printed.find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+      if (!area) {
+        if (geom.inactive.length) toast("That side of the spread is the inside of the cover and isn't printed.");
+        return;
+      }
+      const photo = photos.get(photoId);
+      const aspect = photo ? photo.width / photo.height : 1.5;
+      const pageW = isCover && geom.cover ? geom.cover.front.w : project.format.width;
+      let w = pageW * 0.5;
+      let h = w / aspect;
+      if (h > geom.h * 0.6) {
+        h = geom.h * 0.6;
+        w = h * aspect;
+      }
+      const fx = Math.min(Math.max(x - w / 2, area.x), area.x + area.w - w);
+      const fy = Math.min(Math.max(y - h / 2, area.y), area.y + area.h - h);
+      void apply([{ op: "addFrame", spreadId: spread.id, x: fx, y: fy, w, h, photoId }]).then((r) => {
+        const id = r?.[0]?.frameId as string | undefined;
+        if (id) select(id);
+      });
+    });
+  }, [project, spread, geom, toPt, frameAt, apply, select, photos, isCover, toast]);
+
+  // ---- snapping ------------------------------------------------------------
+  const snapLines = useMemo(() => {
+    if (!project || !geom) return { xs: [] as number[], ys: [] as number[] };
+    const m = project.layout.margin;
+    const xs: number[] = [];
+    const ys = [0, geom.h / 2, geom.h, m, geom.h - m, -geom.bleed, geom.h + geom.bleed];
+    if (geom.cover) {
+      const c = geom.cover;
+      for (const r of [c.back, c.spine, c.front]) xs.push(r.x, r.x + r.w / 2, r.x + r.w);
+      xs.push(0, c.width, -c.bleed, c.width + c.bleed);
+    } else {
+      const W = project.format.width;
+      xs.push(0, W / 2, W, 1.5 * W, 2 * W, m, W - m, W + m, 2 * W - m, -geom.bleed, 2 * W + geom.bleed);
+    }
+    return { xs, ys };
+  }, [project, geom]);
+
+  function snapMove(f: Frame, exclude: string): { x: number; y: number; guides: Guide[] } {
+    const tol = 6 / scale;
+    const others = frames.filter((o) => o.id !== exclude && !o.rotation);
+    const xs = [...snapLines.xs, ...others.flatMap((o) => [o.x, o.x + o.w / 2, o.x + o.w])];
+    const ys = [...snapLines.ys, ...others.flatMap((o) => [o.y, o.y + o.h / 2, o.y + o.h])];
+    const out: Guide[] = [];
+    let { x, y } = f;
+    if (!f.rotation) {
+      let best: [number, number] | null = null;
+      for (const off of [0, f.w / 2, f.w]) for (const g of xs) {
+        const d = g - (x + off);
+        if (Math.abs(d) < tol && (!best || Math.abs(d) < Math.abs(best[0]))) best = [d, g];
+      }
+      if (best) {
+        x += best[0];
+        out.push({ axis: "x", at: best[1] });
+      }
+      let bestY: [number, number] | null = null;
+      for (const off of [0, f.h / 2, f.h]) for (const g of ys) {
+        const d = g - (y + off);
+        if (Math.abs(d) < tol && (!bestY || Math.abs(d) < Math.abs(bestY[0]))) bestY = [d, g];
+      }
+      if (bestY) {
+        y += bestY[0];
+        out.push({ axis: "y", at: bestY[1] });
+      }
+    }
+    return { x, y, guides: out };
+  }
+
+  function snapValue(v: number, lines: number[]): [number, number | null] {
+    const tol = 6 / scale;
+    let best: number | null = null;
+    for (const g of lines) if (Math.abs(g - v) < tol && (best === null || Math.abs(g - v) < Math.abs(best - v))) best = g;
+    return best === null ? [v, null] : [best, best];
+  }
+
+  // ---- gestures ------------------------------------------------------------
+  function startGesture(e: React.PointerEvent, g: Gesture) {
+    e.stopPropagation();
+    e.preventDefault();
+    gesture.current = g;
+    stageRef.current?.setPointerCapture(e.pointerId);
+  }
+
+  function onPointerMove(e: React.PointerEvent) {
+    const g = gesture.current;
+    if (!g) return;
+    const [px, py] = toPt(e.clientX, e.clientY);
+    const dx = px - g.start[0];
+    const dy = py - g.start[1];
+    const o = g.orig;
+    if (g.kind === "move") {
+      if (!g.moved && Math.hypot(dx * scale, dy * scale) < 3) return;
+      g.moved = true;
+      const cand = { ...o, x: o.x + dx, y: o.y + dy };
+      const s = e.altKey ? { x: cand.x, y: cand.y, guides: [] } : snapMove(cand, o.id);
+      setGuides(s.guides);
+      setDrafts((d) => ({ ...d, [o.id]: { ...cand, x: s.x, y: s.y } }));
+    } else if (g.kind === "resize") {
+      const [ldx, ldy] = rotatePoint(dx, dy, -o.rotation);
+      let l = 0, t = 0, r = o.w, b = o.h;
+      if (g.handle.includes("w")) l += ldx;
+      if (g.handle.includes("e")) r += ldx;
+      if (g.handle.includes("n")) t += ldy;
+      if (g.handle.includes("s")) b += ldy;
+      const newGuides: Guide[] = [];
+      if (!o.rotation && !e.altKey) {
+        const xs = [...snapLines.xs, ...frames.filter((f) => f.id !== o.id).flatMap((f) => [f.x, f.x + f.w])];
+        const ys = [...snapLines.ys, ...frames.filter((f) => f.id !== o.id).flatMap((f) => [f.y, f.y + f.h])];
+        if (g.handle.includes("w")) { const [v, gl] = snapValue(o.x + l, xs); l = v - o.x; if (gl !== null) newGuides.push({ axis: "x", at: gl }); }
+        if (g.handle.includes("e")) { const [v, gl] = snapValue(o.x + r, xs); r = v - o.x; if (gl !== null) newGuides.push({ axis: "x", at: gl }); }
+        if (g.handle.includes("n")) { const [v, gl] = snapValue(o.y + t, ys); t = v - o.y; if (gl !== null) newGuides.push({ axis: "y", at: gl }); }
+        if (g.handle.includes("s")) { const [v, gl] = snapValue(o.y + b, ys); b = v - o.y; if (gl !== null) newGuides.push({ axis: "y", at: gl }); }
+      }
+      if (e.shiftKey && g.handle.length === 2) {
+        const aspect = o.w / o.h;
+        const w0 = r - l;
+        const h0 = w0 / aspect;
+        if (g.handle.includes("n")) t = b - h0;
+        else b = t + h0;
+      }
+      if (r - l < MIN_SIZE) { if (g.handle.includes("w")) l = r - MIN_SIZE; else r = l + MIN_SIZE; }
+      if (b - t < MIN_SIZE) { if (g.handle.includes("n")) t = b - MIN_SIZE; else b = t + MIN_SIZE; }
+      const nw = r - l;
+      const nh = b - t;
+      // shift of the local centre, rotated back into spread space
+      const [cdx, cdy] = rotatePoint((l + r) / 2 - o.w / 2, (t + b) / 2 - o.h / 2, o.rotation);
+      const cx = o.x + o.w / 2 + cdx;
+      const cy = o.y + o.h / 2 + cdy;
+      const next: Frame = { ...o, x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh };
+      if (g.mask && o.photoId) {
+        const p = photos.get(o.photoId);
+        if (p) next.crop = cropKeepingImage(o, next, p.width, p.height);
+      }
+      setGuides(newGuides);
+      setDrafts((d) => ({ ...d, [o.id]: next }));
+    } else if (g.kind === "rotate") {
+      const cx = o.x + o.w / 2;
+      const cy = o.y + o.h / 2;
+      const a0 = Math.atan2(g.start[1] - cy, g.start[0] - cx);
+      const a1 = Math.atan2(py - cy, px - cx);
+      let rot = o.rotation + ((a1 - a0) * 180) / Math.PI;
+      if (e.shiftKey) rot = Math.round(rot / 15) * 15;
+      else for (const s of [-180, -90, 0, 90, 180]) if (Math.abs(rot - s) < 3) rot = s;
+      rot = ((((rot + 180) % 360) + 360) % 360) - 180;
+      setDrafts((d) => ({ ...d, [o.id]: { ...o, rotation: rot } }));
+    } else if (g.kind === "pan") {
+      const p = o.photoId ? photos.get(o.photoId) : undefined;
+      if (!p) return;
+      const [ldx, ldy] = rotatePoint(dx, dy, -o.rotation);
+      const crop = clampCrop(o, { ...o.crop, x: o.crop.x + ldx / o.w, y: o.crop.y + ldy / o.h }, p.width, p.height);
+      setDrafts((d) => ({ ...d, [o.id]: { ...o, crop } }));
+    }
+  }
+
+  function onPointerUp() {
+    const g = gesture.current;
+    gesture.current = null;
+    setGuides([]);
+    if (!g) return;
+    const d = draftsRef.current[g.id];
+    if (!d) return;
+    if (g.kind === "move" && !g.moved) return;
+    const op: Parameters<typeof apply>[0][number] = {
+      op: "updateFrame",
+      frameId: g.id,
+      x: d.x,
+      y: d.y,
+      w: d.w,
+      h: d.h,
+      rotation: d.rotation,
+      crop: d.crop,
+    };
+    void apply([op]).then((r) => {
+      if (!r) setDrafts((x) => {
+        const c = { ...x };
+        delete c[g.id];
+        return c;
+      });
+    });
+  }
+
+  // Wheel / pinch zoom of the image in mask mode.
+  function onWheel(e: React.WheelEvent) {
+    if (!maskFrameId) return;
+    const f = frames.find((x) => x.id === maskFrameId);
+    const p = f?.photoId ? photos.get(f.photoId) : undefined;
+    if (!f || !p) return;
+    const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
+    const crop = clampCrop(f, { ...f.crop, zoom: Math.min(8, Math.max(1, f.crop.zoom * factor)) }, p.width, p.height);
+    setDrafts((d) => ({ ...d, [f.id]: { ...f, crop } }));
+    scheduleCommit(f.id, crop);
+  }
+
+  // Pinch to zoom the photo in mask mode (Safari/WKWebView gesture events:
+  // trackpad pinch on macOS, two-finger pinch on iPad).
+  const pinchRef = useRef<{ frame: Frame; photo: Photo } | null>(null);
+  const maskInfo = useRef<{ frame: Frame | null; photo: Photo | undefined }>({ frame: null, photo: undefined });
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    type GestureEv = Event & { scale: number };
+    const start = (e: Event) => {
+      const { frame, photo } = maskInfo.current;
+      if (!frame || !photo) return;
+      e.preventDefault();
+      pinchRef.current = { frame, photo };
+    };
+    const change = (e: Event) => {
+      const p = pinchRef.current;
+      if (!p) return;
+      e.preventDefault();
+      const zoom = Math.min(8, Math.max(1, p.frame.crop.zoom * (e as GestureEv).scale));
+      const crop = clampCrop(p.frame, { ...p.frame.crop, zoom }, p.photo.width, p.photo.height);
+      setDrafts((d) => ({ ...d, [p.frame.id]: { ...p.frame, crop } }));
+      scheduleCommitRef.current?.(p.frame.id, crop);
+    };
+    const end = () => {
+      pinchRef.current = null;
+    };
+    el.addEventListener("gesturestart", start);
+    el.addEventListener("gesturechange", change);
+    el.addEventListener("gestureend", end);
+    return () => {
+      el.removeEventListener("gesturestart", start);
+      el.removeEventListener("gesturechange", change);
+      el.removeEventListener("gestureend", end);
+    };
+  }, [setDrafts]);
+  const scheduleCommitRef = useRef<((id: string, c: Crop) => void) | null>(null);
+
+  const commitTimer = useRef<number | undefined>(undefined);
+  function scheduleCommit(frameId: string, crop: Crop) {
+    window.clearTimeout(commitTimer.current);
+    commitTimer.current = window.setTimeout(() => void apply([{ op: "updateFrame", frameId, crop }]), 250);
+  }
+
+  if (!project || !spread || !geom) return <div className="canvas-wrap" ref={wrapRef} />;
+
+  const mask = maskFrameId ? frames.find((f) => f.id === maskFrameId) ?? null : null;
+  const maskPhoto = mask?.photoId ? photos.get(mask.photoId) : undefined;
+  maskInfo.current = { frame: mask, photo: maskPhoto };
+  scheduleCommitRef.current = scheduleCommit;
+
+  const renderFrame = (f: Frame) => {
+    const selected = f.id === selectedFrameId;
+    const inMask = f.id === maskFrameId;
+    const photo = f.photoId ? photos.get(f.photoId) : undefined;
+    const dpi = photo ? effectiveDpi(f, photo.width, photo.height) : 999;
+    return (
+      <div
+        key={f.id}
+        className={`frame interactive ${f.photoId ? "" : "empty"} ${selected ? "selected" : ""} ${hoverFrameId === f.id ? "drop-hover" : ""} ${inMask ? "masking" : ""}`}
+        style={{
+          left: f.x * scale,
+          top: f.y * scale,
+          width: f.w * scale,
+          height: f.h * scale,
+          transform: f.rotation ? `rotate(${f.rotation}deg)` : undefined,
+        }}
+        onPointerDown={(e) => {
+          if (maskFrameId && maskFrameId !== f.id) {
+            enterMask(null);
+          }
+          if (inMask) {
+            startGesture(e, { kind: "pan", id: f.id, start: toPt(e.clientX, e.clientY), orig: f });
+            return;
+          }
+          const now = performance.now();
+          const lt = lastTap.current;
+          if (lt && lt.id === f.id && now - lt.t < 400 && Math.hypot(lt.x - e.clientX, lt.y - e.clientY) < 10) {
+            lastTap.current = null;
+            if (f.photoId) {
+              e.stopPropagation();
+              enterMask(f.id);
+              return;
+            }
+          }
+          lastTap.current = { id: f.id, t: now, x: e.clientX, y: e.clientY };
+          select(f.id);
+          startGesture(e, { kind: "move", id: f.id, start: toPt(e.clientX, e.clientY), orig: f, moved: false });
+        }}
+        data-frame-id={f.id}
+      >
+        <div className="frame-clip">
+          <FrameImage frame={f} photo={photo} scale={scale} quality="preview" />
+          {!f.photoId && (
+            <div className="frame-placeholder">
+              <Icon name="image" size={Math.max(14, Math.min(36, f.w * scale * 0.18))} />
+              {f.w * scale > 110 && <span>Drag a photo here</span>}
+            </div>
+          )}
+        </div>
+        {photo && dpi < 150 && !inMask && (
+          <span className="lowres" title={`This photo prints at about ${Math.round(dpi)} dpi; 300 is ideal`}>
+            ! {Math.round(dpi)} dpi
+          </span>
+        )}
+        {(selected || inMask) && (
+          <>
+            {HANDLES.map((h) => (
+              <span
+                key={h}
+                className={`handle h-${h}`}
+                onPointerDown={(e) =>
+                  startGesture(e, { kind: "resize", id: f.id, handle: h, start: toPt(e.clientX, e.clientY), orig: f, mask: inMask })
+                }
+              />
+            ))}
+            {!inMask && (
+              <span
+                className="rotate-handle"
+                title="Rotate (Shift: 15° steps)"
+                onPointerDown={(e) => startGesture(e, { kind: "rotate", id: f.id, start: toPt(e.clientX, e.clientY), orig: f })}
+              >
+                <Icon name="rotate" size={12} />
+              </span>
+            )}
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const pad = geom.bleed;
+  const W = (geom.w + 2 * pad) * scale;
+  const H = (geom.h + 2 * pad) * scale;
+
+  return (
+    <div className="canvas-wrap" ref={wrapRef} onWheel={onWheel}>
+      <div className="canvas-scroll">
+        <div
+          className={`stage ${maskFrameId ? "mask-mode" : ""}`}
+          ref={stageRef}
+          style={{ width: W, height: H }}
+          data-drop-target="canvas"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains("paper")) {
+              if (maskFrameId) enterMask(null);
+              else select(null);
+            }
+          }}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        >
+          <SpreadView spread={spread} geom={geom} scale={scale} photos={photos} quality="preview" frames={frames} renderFrame={renderFrame} />
+          {/* Mask mode: the full photo, semi-transparent outside the frame */}
+          {mask && maskPhoto && (
+            <MaskGhost frame={mask} photo={maskPhoto} scale={scale} pad={pad} onPointerDown={(e) => startGesture(e, { kind: "pan", id: mask.id, start: toPt(e.clientX, e.clientY), orig: mask })} />
+          )}
+          {showGuides && <Guides geom={geom} scale={scale} formatWidth={project.format.width} />}
+          {guides.map((g, i) => (
+            <div
+              key={i}
+              className={`snap-guide ${g.axis}`}
+              style={g.axis === "x" ? { left: (g.at + pad) * scale } : { top: (g.at + pad) * scale }}
+            />
+          ))}
+        </div>
+        <PageLabels geom={geom} scale={scale} pad={pad} project={project} index={index} isCover={isCover} width={W} />
+      </div>
+      {mask && maskPhoto && (
+        <MaskToolbar
+          frame={mask}
+          photo={maskPhoto}
+          onChange={(crop) => {
+            setDrafts((d) => ({ ...d, [mask.id]: { ...mask, crop } }));
+            scheduleCommit(mask.id, crop);
+          }}
+          onDone={() => enterMask(null)}
+        />
+      )}
+      <div className="zoom-control">
+        <button className="icon-btn" onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} aria-label="Zoom out">
+          <Icon name="zoomOut" />
+        </button>
+        <button className="btn small ghost" onClick={() => setZoom(1)}>
+          {Math.round(zoom * 100)}%
+        </button>
+        <button className="icon-btn" onClick={() => setZoom((z) => Math.min(6, z * 1.25))} aria-label="Zoom in">
+          <Icon name="zoomIn" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MaskGhost({
+  frame,
+  photo,
+  scale,
+  pad,
+  onPointerDown,
+}: {
+  frame: Frame;
+  photo: Photo;
+  scale: number;
+  pad: number;
+  onPointerDown: (e: React.PointerEvent) => void;
+}) {
+  const k = imageScale(frame, photo.width, photo.height);
+  const iw = photo.width * k * scale;
+  const ih = photo.height * k * scale;
+  const [dx, dy] = rotatePoint(frame.crop.x * frame.w, frame.crop.y * frame.h, frame.rotation);
+  const cx = (frame.x + frame.w / 2 + dx + pad) * scale;
+  const cy = (frame.y + frame.h / 2 + dy + pad) * scale;
+  return (
+    <img
+      className="mask-ghost"
+      src={previewUrl(photo.id)}
+      alt=""
+      draggable={false}
+      onPointerDown={onPointerDown}
+      style={{
+        width: iw,
+        height: ih,
+        left: cx - iw / 2,
+        top: cy - ih / 2,
+        transform: `rotate(${frame.rotation + frame.crop.rotation}deg)`,
+      }}
+    />
+  );
+}
+
+function MaskToolbar({
+  frame,
+  photo,
+  onChange,
+  onDone,
+}: {
+  frame: Frame;
+  photo: Photo;
+  onChange: (c: Crop) => void;
+  onDone: () => void;
+}) {
+  const c = frame.crop;
+  const set = (patch: Partial<Crop>) => onChange(clampCrop(frame, { ...c, ...patch }, photo.width, photo.height));
+  return (
+    <div className="mask-toolbar" onPointerDown={(e) => e.stopPropagation()}>
+      <label>
+        Zoom
+        <input type="range" min={1} max={5} step={0.01} value={Math.max(1, c.zoom)} onChange={(e) => set({ zoom: Number(e.target.value) })} />
+      </label>
+      <label>
+        Rotate
+        <input type="range" min={-45} max={45} step={0.5} value={((c.rotation + 45) % 90 + 90) % 90 - 45} onChange={(e) => {
+          const base = Math.round(c.rotation / 90) * 90;
+          set({ rotation: base + Number(e.target.value) });
+        }} />
+        <span className="mono">{c.rotation.toFixed(1)}°</span>
+      </label>
+      <button className="btn small" onClick={() => set({ rotation: c.rotation - 90 })} title="Rotate 90° left">
+        ⟲ 90°
+      </button>
+      <button className="btn small" onClick={() => set({ rotation: c.rotation + 90 })} title="Rotate 90° right">
+        ⟳ 90°
+      </button>
+      <button className="btn small" onClick={() => onChange({ zoom: 1, x: 0, y: 0, rotation: 0 })}>
+        Reset
+      </button>
+      <button className="btn small primary" onClick={onDone}>
+        Done
+      </button>
+    </div>
+  );
+}
+
+function Guides({ geom, scale, formatWidth }: { geom: SpreadGeometry; scale: number; formatWidth: number }) {
+  const pad = geom.bleed;
+  const s = (v: number) => (v + pad) * scale;
+  const lines: React.ReactNode[] = [];
+  // trim (only printed pages)
+  if (geom.cover) {
+    lines.push(<div key="trim" className="guide trim" style={{ left: s(0), top: s(0), width: geom.w * scale, height: geom.h * scale }} />);
+  } else {
+    const leftOff = geom.inactive.some((r) => r.x === 0);
+    const rightOff = geom.inactive.some((r) => r.x > 0);
+    const x0 = leftOff ? formatWidth : 0;
+    const x1 = rightOff ? formatWidth : 2 * formatWidth;
+    lines.push(<div key="trim" className="guide trim" style={{ left: s(x0), top: s(0), width: (x1 - x0) * scale, height: geom.h * scale }} />);
+  }
+  if (geom.cover) {
+    const c = geom.cover;
+    for (const [k, x] of [["s1", c.spine.x], ["s2", c.spine.x + c.spine.w]] as const) {
+      lines.push(<div key={k} className="guide fold" style={{ left: s(x), top: s(-pad), height: (geom.h + 2 * pad) * scale }} />);
+    }
+    if (c.flap > 0) {
+      for (const [k, x] of [["f1", c.back.x], ["f2", c.front.x + c.front.w]] as const) {
+        lines.push(<div key={k} className="guide fold" style={{ left: s(x), top: s(-pad), height: (geom.h + 2 * pad) * scale }} />);
+      }
+    }
+    for (const r of [c.back, c.front]) {
+      lines.push(
+        <div
+          key={`safe${r.x}`}
+          className="guide safe"
+          style={{ left: s(r.x + c.safe), top: s(c.safe), width: (r.w - 2 * c.safe) * scale, height: (geom.h - 2 * c.safe) * scale }}
+        />,
+      );
+    }
+  } else {
+    lines.push(<div key="gutter" className="guide gutter" style={{ left: s(formatWidth), top: s(-pad), height: (geom.h + 2 * pad) * scale }} />);
+    const sides: [number, number, number][] = [
+      [SAFE_OUT, formatWidth - SAFE_GUTTER, 0],
+      [formatWidth + SAFE_GUTTER, 2 * formatWidth - SAFE_OUT, 1],
+    ];
+    for (const [x0, x1, i] of sides) {
+      if (geom.inactive.some((r) => (i === 0 ? r.x === 0 : r.x > 0))) continue;
+      lines.push(
+        <div key={`safe${i}`} className="guide safe" style={{ left: s(x0), top: s(SAFE_OUT), width: (x1 - x0) * scale, height: (geom.h - 2 * SAFE_OUT) * scale }} />,
+      );
+    }
+  }
+  return <div className="guides">{lines}</div>;
+}
+
+function PageLabels({
+  geom,
+  scale,
+  pad,
+  project,
+  index,
+  isCover,
+  width,
+}: {
+  geom: SpreadGeometry;
+  scale: number;
+  pad: number;
+  project: { spreads: unknown[]; format: { width: number } };
+  index: number;
+  isCover: boolean;
+  width: number;
+}) {
+  if (isCover && geom.cover) {
+    const c = geom.cover;
+    const label = (r: { x: number; w: number }, text: string) => (
+      <span key={text} style={{ left: (r.x + pad) * scale, width: r.w * scale }}>
+        {text}
+      </span>
+    );
+    return (
+      <div className="page-labels" style={{ width }}>
+        {label(c.back, "Back cover")}
+        {c.spine.w * scale > 30 && label(c.spine, "Spine")}
+        {label(c.front, "Front cover")}
+      </div>
+    );
+  }
+  const n = project.spreads.length;
+  const W = project.format.width;
+  const left = index === 0 ? null : 2 * index;
+  const right = index === n - 1 ? null : 2 * index + 1;
+  return (
+    <div className="page-labels" style={{ width }}>
+      <span style={{ left: pad * scale, width: W * scale }}>{left ? `Page ${left}` : ""}</span>
+      <span style={{ left: (W + pad) * scale, width: W * scale }}>{right ? `Page ${right}` : ""}</span>
+    </div>
+  );
+}
