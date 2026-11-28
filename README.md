@@ -91,6 +91,9 @@ cargo test -p yearbook-core
 npm run typecheck
 ```
 
+A GitHub Actions workflow (core tests, UI build, unsigned macOS app build) is
+in `docs/ci-workflow.yml`; copy it to `.github/workflows/ci.yml` to enable it.
+
 Release build of the macOS app:
 
 ```bash
