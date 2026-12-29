@@ -12,6 +12,8 @@ use yearbook_core::store::Store;
 
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(target_os = "ios")]
+mod ios_menu;
 
 struct AppState {
     api: Arc<Api>,
@@ -135,6 +137,23 @@ async fn window_controls(window: tauri::WebviewWindow) -> f64 {
     0.0
 }
 
+/// Show the menu bar's commands (iPad; on the Mac the UI builds the menu bar
+/// itself, through Tauri). Called again whenever their state changes.
+#[tauri::command]
+async fn set_menu(app: tauri::AppHandle, menus: Value) -> Result<(), ApiError> {
+    #[cfg(target_os = "ios")]
+    {
+        let menus: Vec<ios_menu::MenuSpec> = serde_json::from_value(menus).map_err(internal)?;
+        let handle = app.clone();
+        app.run_on_main_thread(move || ios_menu::set(&handle, menus)).map_err(internal)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, menus);
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "ios")]
 fn hide_status_bar(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -169,7 +188,7 @@ pub fn run() {
                 hide_status_bar(_window.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![api, export_pdf, share_files, window_controls])
+        .invoke_handler(tauri::generate_handler![api, export_pdf, share_files, window_controls, set_menu])
         .run(tauri::generate_context!())
         .expect("error while running Yearbook");
 }

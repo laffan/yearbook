@@ -21,7 +21,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]
-objc2 = "0.6"
+# `exception`: a menu UIKit refuses must not end the app (src/ios_menu.rs).
+objc2 = { version = "0.6", features = ["exception"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = [
@@ -30,7 +31,14 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = [
     "objc2-core-foundation",
     "UIActivity",
     "UIActivityViewController",
+    "UIApplication",
+    "UICommand",
     "UIGeometry",
+    "UIKeyCommand",
+    "UIMenu",
+    "UIMenuBuilder",
+    "UIMenuElement",
+    "UIMenuSystem",
     "UIPopoverPresentationController",
     "UIPresentationController",
     "UIResponder",
