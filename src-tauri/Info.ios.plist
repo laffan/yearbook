@@ -30,6 +30,12 @@
       </array>
     </dict>
   </dict>
+  <!-- Exported PDFs go to the app's Documents folder; these two show it in
+       the Files app, under On My iPad. The photo library is elsewhere. -->
+  <key>UIFileSharingEnabled</key>
+  <true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key>
+  <true/>
   <!-- No status bar while launching; src/ios.rs keeps it hidden after. -->
   <key>UIStatusBarHidden</key>
   <true/>

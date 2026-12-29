@@ -53,10 +53,16 @@ async fn export_pdf(
     out_dir: Option<String>,
 ) -> Result<Value, ApiError> {
     let api = state.api.clone();
+    // iPadOS has no folder picker here: export to the app's own folder,
+    // which the Files app shows (UIFileSharingEnabled in Info.ios.plist).
+    let books_dir = if cfg!(target_os = "ios") { Some(app.path().document_dir().map_err(internal)?) } else { None };
     tauri::async_runtime::spawn_blocking(move || {
         let mut params = json!({ "projectId": project_id, "target": target });
         if let Some(dir) = out_dir {
             params["outDir"] = json!(dir);
+        }
+        if let Some(dir) = books_dir {
+            params["booksDir"] = json!(dir);
         }
         let progress = |fraction: f64, message: &str| {
             let _ = app.emit("export-progress", json!({ "fraction": fraction, "message": message }));
@@ -66,6 +72,49 @@ async fn export_pdf(
     .await
     .map_err(internal)?
     .map_err(ApiError::from)
+}
+
+/// Where a popover points: the element it belongs to, in CSS pixels, which
+/// are points in the web view.
+#[derive(serde::Deserialize)]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+struct Anchor {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Open the iPadOS share sheet for exported PDFs.
+#[tauri::command]
+async fn share_files(window: tauri::WebviewWindow, paths: Vec<PathBuf>, anchor: Anchor) -> Result<(), ApiError> {
+    #[cfg(target_os = "ios")]
+    {
+        let documents = window.path().document_dir().and_then(|d| Ok(d.canonicalize()?)).map_err(internal)?;
+        let mut files = Vec::new();
+        for path in paths {
+            let file = path.canonicalize().map_err(|_| internal("The exported PDF is no longer there. Export it again."))?;
+            if !file.starts_with(&documents) {
+                return Err(internal("Only exported files can be shared"));
+            }
+            files.push(file);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |w| {
+                let _ = tx.send(ios::share(&w, &files, (anchor.x, anchor.y, anchor.width, anchor.height)));
+            })
+            .map_err(internal)?;
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(true) => Ok(()),
+            _ => Err(internal("The share sheet could not be opened")),
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (window, paths, anchor);
+        Err(internal("Sharing is only available on iPad"))
+    }
 }
 
 /// Points the system's window buttons take at the top left of the window
@@ -120,7 +169,7 @@ pub fn run() {
                 hide_status_bar(_window.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![api, export_pdf, window_controls])
+        .invoke_handler(tauri::generate_handler![api, export_pdf, share_files, window_controls])
         .run(tauri::generate_context!())
         .expect("error while running Yearbook");
 }

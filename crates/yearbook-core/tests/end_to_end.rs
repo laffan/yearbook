@@ -1,6 +1,8 @@
 //! Import → layout → export, through the same JSON API the app and the MCP
 //! server use.
 
+use std::path::PathBuf;
+
 use serde_json::{json, Value};
 use yearbook_core::api::Api;
 use yearbook_core::store::Store;
@@ -179,4 +181,30 @@ fn duplicates_within_a_batch_are_stored_once() {
     let p = call(&api, "project.create", json!({"name": "B", "target": "diy", "width": 400, "height": 400, "pages": 4}));
     let r = call(&api, "project.apply", json!({"projectId": p["id"], "ops": [{"op": "addPhotos", "photoIds": ids}]}));
     assert_eq!(r["results"][0]["added"], 2);
+}
+
+#[test]
+fn books_dir_gives_each_book_its_own_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = Api::new(Store::open(dir.path().join("data")).unwrap());
+    let books = dir.path().join("Documents");
+    let export = |id: &str| {
+        let rep = call(&api, "export.pdf", json!({"projectId": id, "booksDir": books.display().to_string()}));
+        let file = PathBuf::from(rep["files"][0].as_str().unwrap());
+        assert!(file.exists());
+        file.parent().unwrap().strip_prefix(&books).unwrap().display().to_string()
+    };
+    let create = |name: &str| {
+        let p = call(&api, "project.create", json!({"name": name, "target": "diy", "width": 200.0, "height": 200.0, "pages": 4}));
+        p["id"].as_str().unwrap().to_string()
+    };
+
+    let first = create("Trip / 2026");
+    assert_eq!(export(&first), "Trip _ 2026");
+    assert_eq!(export(&first), "Trip _ 2026", "exporting again replaces the files");
+
+    // A second book of the same name must not overwrite the first one's PDFs.
+    let second = create("trip / 2026");
+    let folder = export(&second);
+    assert!(folder.starts_with("trip _ 2026 ("), "{folder}");
 }

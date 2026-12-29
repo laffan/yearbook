@@ -284,11 +284,14 @@ impl Api {
                     Target::Blurb => "blurb",
                     Target::Diy => "diy",
                 });
-                let out_dir = params
-                    .get("outDir")
-                    .and_then(|v| v.as_str())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| st.exports_dir().join(&project.id));
+                // `outDir` receives the PDFs; in `booksDir` each book gets a
+                // folder of its own (the iPad app's folder in Files).
+                let dir = |key: &str| params.get(key).and_then(|v| v.as_str()).map(PathBuf::from);
+                let out_dir = match (dir("outDir"), dir("booksDir")) {
+                    (Some(d), _) => d,
+                    (None, Some(books)) => books.join(pdf::book_folder_name(&project, &st.list_projects()?)),
+                    (None, None) => st.exports_dir().join(&project.id),
+                };
                 let report = match target {
                     "blurb" => pdf::export_blurb(st, &lib, &project, &out_dir, progress)?,
                     "diy" => pdf::export_diy(st, &lib, &project, &out_dir, progress)?,

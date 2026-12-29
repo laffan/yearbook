@@ -614,6 +614,21 @@ fn safe_name(name: &str) -> String {
     }
 }
 
+/// Name of the folder a book's PDFs go in when all books share one parent
+/// folder. Books with the same name get a piece of their id added, so one
+/// never replaces another's files.
+pub fn book_folder_name(project: &Project, all: &[crate::model::ProjectSummary]) -> String {
+    let short = |name: &str| safe_name(name).chars().take(80).collect::<String>().trim_end().to_string();
+    let name = short(&project.name);
+    let key = name.to_lowercase();
+    if all.iter().any(|p| p.id != project.id && short(&p.name).to_lowercase() == key) {
+        let id: Vec<char> = project.id.chars().collect();
+        let tail: String = id[id.len().saturating_sub(4)..].iter().collect();
+        return format!("{name} ({tail})");
+    }
+    name
+}
+
 fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<String> {
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
     let p: PathBuf = dir.join(name);
