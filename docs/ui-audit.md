@@ -1,7 +1,26 @@
 # macOS and iPadOS interface audit
 
-Proposals only: nothing in this document has been implemented. Items are
-numbered so they can be picked individually.
+Items 1–10 are done; 11–20 are proposals. The findings below describe the app
+as it was before any of them, and items are numbered so they can be picked
+individually.
+
+## Status of 1–10
+
+Checked in the same simulated setup as the findings, not on a real iPad or Mac.
+
+| Item | What was done |
+| --- | --- |
+| 1 | On iPad, PDFs go to Files › On My iPad › Yearbook › *book name*, with a Share button. Any failure is shown. The native part compiles for iOS but has not been run. |
+| 2–4 | One list of open layers (`src/lib/layers.ts`): editor shortcuts are off while anything is open, Escape closes the top layer, and a tap outside closes menus and popovers. Background stays open after picking a colour, so several can be tried. |
+| 5 | A swipe scrolls; touch and hold picks up a spread or page. The spread strip uses the same code, which also fixed a fault the audit missed: after scrolling the strip by touch, the next tap could move a spread without any sign of it. |
+| 6 | Select mode in the photo tray, for removing photos. Dragging or placing several at once is still item 12. |
+| 7 | iPad only: buttons and fields are 44 high, and smaller-looking controls have a larger touch area. Exceptions: controls in the text toolbar are 36 wide, chips have a 42 high touch area, and where two frame handles are close together each gets at least 33. |
+| 8 | Text boxes have side handles and one corner, all outside the box. The proposal said the corners do little, which was wrong: they scale the text, so one stays. Small photos have corner handles only. |
+| 9 | Both side panels can be hidden from the top bar, remembered separately for wide and narrow windows. In portrait the photo tray starts closed, except for a book with no photos yet. The page area went from 352 to 670 of 820 pt. |
+| 10 | Text colours meet 4.5:1 in light and dark, and no interface text is below 11 px. |
+
+Line spacing, Edit text and Add spread have shorter labels, so the text toolbar
+now fits one row in landscape. It still wraps in portrait (item 13).
 
 **How it was checked.** The real UI ran in Chromium with Tauri's native calls
 stubbed as they behave on iPadOS, at 1180 × 820 and 820 × 1180, light and dark.

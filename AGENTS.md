@@ -135,5 +135,13 @@ yearbook export pr_x --target diy --out ~/Desktop/book
 * In the UI, ask before destructive actions with `confirmAction` (never
   `window.confirm`, which Tauri makes async and so always truthy), import
   through `runImport`, and size bars with the `--safe-*` CSS variables.
+* Anything that opens over the page uses `Modal`, `Popover` or `PopoverButton`
+  (`components/ui.tsx`), or calls `useLayer`; that is what makes Escape close
+  it and keeps editor shortcuts from acting on the page behind it.
+* Drags of list items go through `beginDrag` and `dragSurface` (`lib/drag.ts`),
+  so that a swipe scrolls and touch and hold picks up. iPad-only sizes are CSS
+  under `.ipad`. For coloured text use `--accent-text`, not `--accent`.
+* `export.pdf` takes `outDir` (the PDFs go straight in it) or `booksDir` (each
+  book gets a folder of its own in it; used on iPad).
 * Blurb dimensions live in `crates/yearbook-core/src/blurb.rs` and
   `blurb_spines.rs`; see `docs/blurb-specs.md` for where they came from.

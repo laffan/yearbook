@@ -29,8 +29,11 @@ the app's data, so changes show up live in the editor. See
     by year and month headings), and All / Unused / Used filters. Photos
     placed in the book are greyed out and get their full opacity back when
     removed from the pages.
-  * Resizable photo column and spread navigator (drag the borders; widths
-    are remembered).
+  * Resizable photo column and spread navigator (drag the borders;
+    double-click to reset). The buttons at either end of the top bar hide
+    and show them. Widths and visibility are remembered separately for wide
+    and for portrait or narrow windows.
+  * **Select** in the photo column removes several photos at once.
   * Drag photos (mouse or touch) onto a template space, or onto empty paper to
     create a new frame.
   * Template spaces and text boxes can be moved, resized and rotated, with
@@ -39,7 +42,7 @@ the app's data, so changes show up live in the editor. See
     shows briefly as a dashed guide.
   * Text boxes with five bundled open-licence fonts, bold/italic, size,
     colour, alignment and line spacing. Double-click to edit in place;
-    corner handles scale the text, side handles change the wrap width. The
+    the corner handle scales the text, side handles change the wrap width. The
     fonts are embedded in the PDFs and lines break exactly as on screen.
   * Double-click a frame to open its **mask**: pan the photo, zoom, rotate it
     (fine and 90° steps) and drag the mask boundaries while the photo stays
@@ -51,13 +54,15 @@ the app's data, so changes show up live in the editor. See
   * Spread navigator: jump to a spread, add (with a template), duplicate,
     delete, and drag to reorder. The grid button opens a full-screen view
     where spreads are dragged by their edge and single pages by the page
-    itself.
+    itself. By touch, swipe to scroll and hold to pick up.
   * Backgrounds per spread or per page. Page numbering follows real books: page 1 is
     a right-hand page and the last page is a left-hand page.
 * **Output** (upper right): Blurb cover/paper choice with live cover and spine
   dimensions and page-count checks; DIY imposition, sheets per signature,
   paper size, crop/bleed/fold marks, sheet labels, bleed, resolution
-  (default 300 dpi) and duplex flip.
+  (default 300 dpi) and duplex flip. On iPad the PDFs are saved in the Files
+  app under On My iPad › Yearbook, in a folder per book, and can be shared
+  from the Output panel.
 
 ## Repository layout
 
@@ -138,6 +143,11 @@ the home screen moves the way the fingers move, also after rotating and after
 relaunching; no status bar shows; and in a windowed app (iPadOS 26) the
 toolbars start to the right of the window buttons.
 
+Also check what a browser cannot show: exporting puts a folder with the book's
+name in Files › On My iPad › Yearbook; Share… opens the share sheet next to the
+button; and in the photo column, the spread navigator and the arrange view, a
+swipe scrolls while touch and hold picks an item up.
+
 ## Data
 
 The library lives in the app data directory
@@ -160,5 +170,3 @@ server can work at the same time.
 * On iPadOS there is no folder import, and of several photos picked at once
   that share a file name only one arrives (a limit of Tauri's dialog plugin;
   the app says so when it happens).
-* PDF export does not work on iPadOS yet: Tauri's dialog plugin has no folder
-  picker there. See item 1 in [docs/ui-audit.md](docs/ui-audit.md).
