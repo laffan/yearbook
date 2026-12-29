@@ -112,8 +112,9 @@ pub fn content_hash(bytes: &[u8]) -> String {
     format!("{h:016x}-{:x}", bytes.len())
 }
 
-/// On macOS, convert HEIC/HEIF to JPEG with the built-in `sips` tool.
-/// Returns the path of the converted file.
+/// Convert HEIC/HEIF to JPEG with the system's decoder: the built-in `sips`
+/// tool on macOS, ImageIO on iOS (which has no `sips` and cannot spawn
+/// processes). Both keep the metadata, so EXIF dates and orientation survive.
 #[allow(unused_variables)]
 pub fn convert_heic(src: &Path, dst: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
@@ -130,11 +131,32 @@ pub fn convert_heic(src: &Path, dst: &Path) -> Result<()> {
         }
         return Err(Error::msg(format!("sips could not convert {}", src.display())));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "ios")]
+    return convert_with_imageio(src, dst)
+        .ok_or_else(|| Error::msg(format!("could not convert {} from HEIC", src.display())));
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     Err(Error::msg(format!(
-        "HEIC/HEIF files are only supported on macOS (convert {} to JPEG first)",
+        "HEIC/HEIF files are only supported on macOS and iPadOS (convert {} to JPEG first)",
         src.display()
     )))
+}
+
+#[cfg(target_os = "ios")]
+fn convert_with_imageio(src: &Path, dst: &Path) -> Option<()> {
+    use objc2_core_foundation::{CFString, CFURL};
+    use objc2_image_io::{CGImageDestination, CGImageSource};
+
+    let from = CFURL::from_file_path(src)?;
+    let to = CFURL::from_file_path(dst)?;
+    let jpeg = CFString::from_static_str("public.jpeg");
+    // SAFETY: the URLs and type are valid for the calls; no options
+    // dictionaries (whose value types ImageIO would trust) are passed.
+    unsafe {
+        let source = CGImageSource::with_url(&from, None)?;
+        let dest = CGImageDestination::with_url(&to, &jpeg, 1, None)?;
+        dest.add_image_from_source(&source, source.primary_image_index(), None);
+        dest.finalize().then_some(())
+    }
 }
 
 /// Decode a JPEG/PNG from memory (used for stored previews).

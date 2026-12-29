@@ -193,31 +193,39 @@ impl Store {
             }
         }
 
-        let imported = report.imported.clone();
-        let existing = report.existing.clone();
+        let imported = std::mem::take(&mut report.imported);
+        let mut duplicates: Vec<Photo> = vec![];
         self.update_library(|lib| {
-            // Another process may have imported the same file meanwhile.
             for p in imported {
-                if !lib.photos.iter().any(|q| q.hash == p.hash && !p.hash.is_empty()) {
-                    lib.photos.push(p);
+                // The same picture may be in this batch twice, or another
+                // process may have imported it meanwhile: keep the copy that
+                // is already in the library and report that one.
+                match lib.photos.iter().find(|q| q.hash == p.hash && !p.hash.is_empty()) {
+                    Some(q) => {
+                        if !report.existing.contains(&q.id) && !report.imported.iter().any(|r| r.id == q.id) {
+                            report.existing.push(q.id.clone());
+                        }
+                        duplicates.push(p);
+                    }
+                    None => {
+                        lib.photos.push(p.clone());
+                        report.imported.push(p);
+                    }
                 }
             }
             if let Some(aid) = album_id {
-                let ids: Vec<String> = report
-                    .imported
-                    .iter()
-                    .map(|p| p.id.clone())
-                    .chain(existing.iter().cloned())
-                    .collect();
                 let album = lib.album_mut(aid).ok_or_else(|| Error::not_found("album", aid))?;
-                for id in ids {
-                    if !album.photo_ids.contains(&id) {
-                        album.photo_ids.push(id);
+                for id in report.imported.iter().map(|p| &p.id).chain(&report.existing) {
+                    if !album.photo_ids.contains(id) {
+                        album.photo_ids.push(id.clone());
                     }
                 }
             }
             Ok(())
         })?;
+        for p in &duplicates {
+            self.remove_photo_files(p);
+        }
         Ok(report)
     }
 
@@ -312,12 +320,16 @@ impl Store {
             }
             Ok(gone)
         })?;
-        for p in removed {
-            let _ = fs::remove_file(self.photo_path(&p));
-            let _ = fs::remove_file(self.thumb_path(&p.id));
-            let _ = fs::remove_file(self.preview_path(&p.id));
+        for p in &removed {
+            self.remove_photo_files(p);
         }
         Ok(())
+    }
+
+    fn remove_photo_files(&self, p: &Photo) {
+        let _ = fs::remove_file(self.photo_path(p));
+        let _ = fs::remove_file(self.thumb_path(&p.id));
+        let _ = fs::remove_file(self.preview_path(&p.id));
     }
 
     // -- settings ----------------------------------------------------------

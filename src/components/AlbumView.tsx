@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { call, importPaths, onFileDrop, pickAndImport, thumbUrl } from "../lib/api";
-import type { Photo } from "../lib/types";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { call, importPaths, onFileDrop, pickAndImport, thumbUrl, type ImportProgress } from "../lib/api";
+import { photoCount, runImport } from "../lib/importPhotos";
+import { isIPad } from "../lib/platform";
+import type { ImportReport, Photo } from "../lib/types";
 import { useStore } from "../store";
 import { sortPhotos, SortControl, withDateHeaders, type SortKey } from "./PhotoPanel";
 import { Icon } from "./ui";
 
 export function AlbumView({ albumId }: { albumId: string }) {
-  const { library, photos, go, refreshLibrary, toast, setBusy } = useStore();
+  const { library, photos, go, refreshLibrary, toast } = useStore();
   const album = library.albums.find((a) => a.id === albumId);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "filename", desc: false });
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -19,29 +21,21 @@ export function AlbumView({ albumId }: { albumId: string }) {
     return sortPhotos(ps, sort.key, sort.desc);
   }, [album, photos, sort]);
 
-  async function doImport(folder: boolean) {
-    const report = await pickAndImport(albumId, {
-      folder,
-      onProgress: (d, t) => setBusy({ message: `Importing photos (${d}/${t})`, progress: t ? d / t : 0 }),
-    }).finally(() => setBusy(null));
-    await refreshLibrary();
-    if (report) {
-      toast(`Imported ${report.imported.length} new, ${report.existing.length} already in library`, "success");
-      if (report.errors.length) toast(`${report.errors.length} file(s) could not be imported: ${report.errors[0].message}`, "error");
-    }
-  }
+  const importInto = useCallback(
+    async (job: (onProgress: ImportProgress) => Promise<ImportReport | null>) => {
+      const r = await runImport(job);
+      if (!r || r.ids.length === 0) return;
+      toast(`Imported ${photoCount(r.added)}${r.existing ? `, ${r.existing} already in the library` : ""}`, "success");
+    },
+    [toast],
+  );
+  const doImport = (folder: boolean) => importInto((onProgress) => pickAndImport(albumId, { folder, onProgress }));
 
   useEffect(() => {
     let unlisten = () => {};
-    void onFileDrop(async (paths) => {
-      setBusy({ message: "Importing dropped photos", progress: 0 });
-      await importPaths(paths, albumId, (d, t) => setBusy({ message: `Importing photos (${d}/${t})`, progress: t ? d / t : 0 })).finally(() =>
-        setBusy(null),
-      );
-      await refreshLibrary();
-    }).then((u) => (unlisten = u));
+    void onFileDrop((paths) => void importInto((onProgress) => importPaths(paths, albumId, onProgress))).then((u) => (unlisten = u));
     return () => unlisten();
-  }, [albumId, refreshLibrary, setBusy]);
+  }, [albumId, importInto]);
 
   if (!album) {
     return (
@@ -75,9 +69,11 @@ export function AlbumView({ albumId }: { albumId: string }) {
         <span className="muted">{album.photoIds.length} photos</span>
         <div className="spacer" />
         <SortControl value={sort} onChange={setSort} />
-        <button className="btn" onClick={() => doImport(true)}>
-          <Icon name="folder" /> Import folder
-        </button>
+        {!isIPad && (
+          <button className="btn" onClick={() => doImport(true)}>
+            <Icon name="folder" /> Import folder
+          </button>
+        )}
         <button className="btn primary" onClick={() => doImport(false)}>
           <Icon name="plus" /> Import photos
         </button>

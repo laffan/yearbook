@@ -1,21 +1,21 @@
 import { useMemo, useState } from "react";
 import { pickAndImport, thumbUrl } from "../lib/api";
+import { addToProject, runImport } from "../lib/importPhotos";
 import type { Photo } from "../lib/types";
 import { useStore } from "../store";
 import { sortPhotos } from "./PhotoPanel";
 import { Icon, Modal, Segmented } from "./ui";
 
 export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
-  const { library, photos, project, apply, refreshLibrary, toast, setBusy } = useStore();
+  const { library, photos, project } = useStore();
   const [tab, setTab] = useState<"albums" | "library">(library.albums.length ? "albums" : "library");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const inProject = useMemo(() => new Set(project?.photoIds ?? []), [project]);
   const all = useMemo(() => sortPhotos(library.photos, "filename", false), [library]);
 
-  async function addIds(ids: string[]) {
-    const fresh = ids.filter((id) => !inProject.has(id));
-    if (fresh.length) await apply([{ op: "addPhotos", photoIds: fresh }]);
-    toast(fresh.length ? `Added ${fresh.length} photo(s)` : "Those photos are already in this project", "success");
+  /** Add to the book and close, or stay open when nothing could be added. */
+  async function add(ids: string[]) {
+    if (await addToProject(ids)) onClose();
   }
 
   return (
@@ -28,13 +28,8 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
           <button
             className="btn"
             onClick={async () => {
-              const report = await pickAndImport(null, {
-                onProgress: (d, t) => setBusy({ message: `Importing photos (${d}/${t})`, progress: t ? d / t : 0 }),
-              }).finally(() => setBusy(null));
-              if (!report) return;
-              await refreshLibrary();
-              await addIds([...report.imported.map((p) => p.id), ...report.existing]);
-              onClose();
+              const result = await runImport((onProgress) => pickAndImport(null, { onProgress }));
+              if (result) await add(result.ids);
             }}
           >
             <Icon name="folder" /> Import from disk…
@@ -44,10 +39,7 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
             <button
               className="btn primary"
               disabled={selected.size === 0}
-              onClick={async () => {
-                await addIds([...selected]);
-                onClose();
-              }}
+              onClick={() => add([...selected])}
             >
               Add {selected.size || ""} selected
             </button>
@@ -84,12 +76,9 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
                 <button
                   className="btn small"
                   disabled={missing === 0}
-                  onClick={async () => {
-                    await addIds(a.photoIds);
-                    onClose();
-                  }}
+                  onClick={() => add(a.photoIds)}
                 >
-                  {missing === 0 ? "Added" : `Add ${missing}`}
+                  {a.photoIds.length === 0 ? "Empty" : missing === 0 ? "Added" : `Add ${missing}`}
                 </button>
               </div>
             );

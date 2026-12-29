@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { call, pickAndImport, thumbUrl } from "../lib/api";
 import { fmtLength } from "../lib/geometry";
+import { photoCount, runImport } from "../lib/importPhotos";
 import type { Album } from "../lib/types";
 import { useStore } from "../store";
 import { NewProjectDialog } from "./NewProjectDialog";
@@ -15,7 +16,7 @@ function timeAgo(ms: number): string {
 }
 
 export function Home() {
-  const { projects, library, openProject, go, units, refreshLibrary, refreshProjects, toast, setBusy, blurb } =
+  const { projects, library, openProject, go, units, refreshLibrary, refreshProjects, toast, blurb } =
     useStore();
   const [newProject, setNewProject] = useState(false);
   const [newAlbum, setNewAlbum] = useState(false);
@@ -29,11 +30,8 @@ export function Home() {
     await refreshLibrary();
     setNewAlbum(false);
     if (importNow) {
-      const report = await pickAndImport(album.id, {
-        onProgress: (d, t) => setBusy({ message: `Importing photos (${d}/${t})`, progress: t ? d / t : 0 }),
-      }).finally(() => setBusy(null));
-      await refreshLibrary();
-      if (report) toast(`Imported ${report.imported.length} photo(s)`, "success");
+      const r = await runImport((onProgress) => pickAndImport(album.id, { onProgress }));
+      if (r?.ids.length) toast(`Imported ${photoCount(r.ids.length)}`, "success");
     }
     go({ name: "album", albumId: album.id });
   }

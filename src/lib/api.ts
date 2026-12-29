@@ -115,7 +115,15 @@ export async function pickAndImport(
     });
     if (!picked) return null;
     const list = Array.isArray(picked) ? picked : [picked];
-    return importPaths(list, albumId, opts.onProgress);
+    // The iOS picker copies photos out by file name, so of two selected
+    // photos with the same name only the last arrives, listed twice.
+    const unique = [...new Set(list)];
+    const report = await importPaths(unique, albumId, opts.onProgress);
+    for (const path of new Set(list.filter((p, i) => list.indexOf(p) !== i))) {
+      const name = decodeURIComponent(path.split("/").pop() ?? path);
+      report.errors.push({ path, message: `more than one selected photo is named ${name}; import them one at a time` });
+    }
+    return report;
   }
   const files = await new Promise<File[] | null>((resolve) => {
     const input = document.createElement("input");

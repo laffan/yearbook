@@ -17,6 +17,12 @@ rayon = "1"
 base64 = "0.22"
 getrandom = "0.3"
 ttf-parser = "0.25"
+url = "2"
+
+# HEIC conversion on iPadOS (macOS uses `sips`).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFString", "CFURL"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageDestination", "CGImageSource"] }
 
 [dev-dependencies]
 tempfile = "3"

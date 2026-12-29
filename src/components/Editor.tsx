@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { call, importPaths, onFileDrop } from "../lib/api";
+import { addToProject, runImport } from "../lib/importPhotos";
 import { spreadLabel } from "../lib/geometry";
 import type { Op } from "../lib/types";
 import { layout } from "../lib/fonts";
@@ -59,14 +60,8 @@ export function Editor() {
   useEffect(() => {
     let unlisten = () => {};
     void onFileDrop(async (paths) => {
-      const { setBusy, refreshLibrary } = useStore.getState();
-      setBusy({ message: "Importing dropped photos", progress: 0 });
-      const report = await importPaths(paths, null, (d, t) => setBusy({ message: `Importing photos (${d}/${t})`, progress: t ? d / t : 0 })).finally(() =>
-        setBusy(null),
-      );
-      await refreshLibrary();
-      const ids = [...report.imported.map((p) => p.id), ...report.existing];
-      if (ids.length) await useStore.getState().apply([{ op: "addPhotos", photoIds: ids }]);
+      const result = await runImport((onProgress) => importPaths(paths, null, onProgress));
+      if (result) await addToProject(result.ids);
     }).then((u) => (unlisten = u));
     return () => unlisten();
   }, []);

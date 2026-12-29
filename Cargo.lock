@@ -2879,6 +2879,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-image-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
+dependencies = [
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5700,6 +5709,8 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 name = "yearbook-app"
 version = "0.1.0"
 dependencies = [
+ "objc2",
+ "objc2-ui-kit",
  "serde",
  "serde_json",
  "tauri",
@@ -5729,6 +5740,8 @@ dependencies = [
  "image",
  "kamadak-exif",
  "miniz_oxide 0.8.9",
+ "objc2-core-foundation",
+ "objc2-image-io",
  "pdf-writer",
  "rayon",
  "serde",
@@ -5736,6 +5749,7 @@ dependencies = [
  "tempfile",
  "tiny-skia",
  "ttf-parser",
+ "url",
 ]
 
 [[package]]

@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { pickAndImport, thumbUrl } from "../lib/api";
 import { beginPhotoDrag, useDnd } from "../lib/dnd";
+import { addToProject, runImport } from "../lib/importPhotos";
+import { isIPad } from "../lib/platform";
 import type { Photo } from "../lib/types";
 import { useStore, usedCounts } from "../store";
 import { AddPhotosDialog } from "./AddPhotosDialog";
@@ -121,7 +123,7 @@ function readSort(): { key: SortKey; desc: boolean } {
 }
 
 export function PhotoPanel() {
-  const { project, photos, apply, refreshLibrary, toast, setBusy } = useStore();
+  const { project, photos, apply } = useStore();
   const dragging = useDnd((s) => s.drag?.photoId);
   const [sort, setSortState] = useState(readSort);
   const [filter, setFilter] = useState<"all" | "unused" | "used">("all");
@@ -150,16 +152,8 @@ export function PhotoPanel() {
 
   async function importFromDisk(folder: boolean) {
     setMenu(false);
-    const report = await pickAndImport(null, {
-      folder,
-      onProgress: (d, t) => setBusy({ message: `Importing photos (${d}/${t})`, progress: t ? d / t : 0 }),
-    }).finally(() => setBusy(null));
-    if (!report) return;
-    await refreshLibrary();
-    const ids = [...report.imported.map((p) => p.id), ...report.existing];
-    if (ids.length) await apply([{ op: "addPhotos", photoIds: ids }]);
-    toast(`Added ${ids.length} photo(s)`, "success");
-    if (report.errors.length) toast(`${report.errors.length} file(s) failed: ${report.errors[0].message}`, "error");
+    const result = await runImport((onProgress) => pickAndImport(null, { folder, onProgress }));
+    if (result) await addToProject(result.ids);
   }
 
   return (
@@ -180,9 +174,12 @@ export function PhotoPanel() {
               <button role="menuitem" onClick={() => importFromDisk(false)}>
                 Import files…
               </button>
-              <button role="menuitem" onClick={() => importFromDisk(true)}>
-                Import a folder…
-              </button>
+              {/* iPadOS has no folder picker in Tauri's dialog plugin. */}
+              {!isIPad && (
+                <button role="menuitem" onClick={() => importFromDisk(true)}>
+                  Import a folder…
+                </button>
+              )}
             </div>
           )}
         </div>

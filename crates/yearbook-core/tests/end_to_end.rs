@@ -135,3 +135,48 @@ fn import_layout_and_export_both_targets() {
     let undone = call(&api, "project.undo", json!({"projectId": did}));
     assert_eq!(undone["project"]["spreads"][2]["frames"].as_array().unwrap().len(), used_before);
 }
+
+/// The iOS pickers return percent-encoded `file://` URLs, not paths.
+#[test]
+fn imports_file_urls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("My Photos é");
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = make_photos(&dir);
+    let url = url::Url::from_file_path(&paths[0]).unwrap().to_string();
+    assert!(url.contains("My%20Photos"));
+    let api = Api::new(Store::open(tmp.path().join("data")).unwrap());
+
+    let r = call(&api, "library.import", json!({"paths": [url]}));
+    assert_eq!(r["errors"], json!([]));
+    assert_eq!(r["imported"][0]["filename"], "IMG_000.jpg");
+}
+
+/// The same picture twice in one batch is stored once, and the report and
+/// the album only name photos that are in the library.
+#[test]
+fn duplicates_within_a_batch_are_stored_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = make_photos(tmp.path());
+    let copy = tmp.path().join("copy.jpg");
+    std::fs::copy(&paths[0], &copy).unwrap();
+    let data = tmp.path().join("data");
+    let api = Api::new(Store::open(&data).unwrap());
+    let album = call(&api, "album.create", json!({"name": "Test"}));
+
+    let r = call(&api, "library.import", json!({"paths": [paths[0], copy, paths[1]], "albumId": album["id"]}));
+    let ids: Vec<&str> = r["imported"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!((ids.len(), r["existing"].clone(), r["errors"].clone()), (2, json!([]), json!([])));
+
+    let lib = call(&api, "library.get", json!({}));
+    let known: Vec<&str> = lib["photos"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, known);
+    assert_eq!(lib["albums"][0]["photoIds"], json!(ids));
+    assert_eq!(std::fs::read_dir(data.join("photos")).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(data.join("thumbs")).unwrap().count(), 2);
+
+    // Every reported id can go straight into a book.
+    let p = call(&api, "project.create", json!({"name": "B", "target": "diy", "width": 400, "height": 400, "pages": 4}));
+    let r = call(&api, "project.apply", json!({"projectId": p["id"], "ops": [{"op": "addPhotos", "photoIds": ids}]}));
+    assert_eq!(r["results"][0]["added"], 2);
+}

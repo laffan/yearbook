@@ -51,6 +51,17 @@ fn ids(params: &Value, key: &str) -> Result<Vec<String>> {
 
 fn noop(_: f64, _: &str) {}
 
+/// Import paths may be plain paths or `file://` URLs (percent-encoded),
+/// which is what the iOS photo and file pickers return.
+fn import_path(path: &str) -> PathBuf {
+    if path.starts_with("file://") {
+        if let Some(p) = url::Url::parse(path).ok().and_then(|u| u.to_file_path().ok()) {
+            return p;
+        }
+    }
+    PathBuf::from(path)
+}
+
 impl Api {
     pub fn new(store: Store) -> Api {
         Api { store, sessions: Mutex::new(HashMap::new()) }
@@ -112,7 +123,7 @@ impl Api {
                 let mut files: Vec<(PathBuf, ImportHint)> = vec![];
                 for (i, path) in req.paths.iter().enumerate() {
                     let hint = req.hints.as_ref().and_then(|h| h.get(i).cloned()).unwrap_or_default();
-                    let pb = PathBuf::from(path);
+                    let pb = import_path(path);
                     if pb.is_dir() && req.expand_dirs.unwrap_or(true) {
                         let mut entries: Vec<PathBuf> = std::fs::read_dir(&pb)
                             .map_err(|e| Error::io(&pb, e))?
