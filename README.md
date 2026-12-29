@@ -160,3 +160,5 @@ server can work at the same time.
 * On iPadOS there is no folder import, and of several photos picked at once
   that share a file name only one arrives (a limit of Tauri's dialog plugin;
   the app says so when it happens).
+* PDF export does not work on iPadOS yet: Tauri's dialog plugin has no folder
+  picker there. See item 1 in [docs/ui-audit.md](docs/ui-audit.md).
