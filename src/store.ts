@@ -12,6 +12,7 @@ import type {
   TemplateInfo,
 } from "./lib/types";
 import { peekPhotos } from "./lib/editorLayout";
+import { explain } from "./lib/errors";
 import type { Units } from "./lib/geometry";
 
 export type View = { name: "home" } | { name: "album"; albumId: string } | { name: "editor"; projectId: string };
@@ -20,7 +21,15 @@ export interface Toast {
   id: number;
   message: string;
   kind: "info" | "error" | "success";
+  action?: { label: string; run: () => void };
+  /** Only true of the book at this revision: any later change removes it. */
+  revision?: number;
 }
+
+/** Dialogs and panels that can be opened from more than one place. */
+export type Dialog = "newBook" | "newAlbum" | "addPhotos" | "addSpread" | "layout" | "arrange" | "export";
+
+export const ZOOM_LIMITS: [number, number] = [0.5, 6];
 
 interface ApplyResult {
   project: Project;
@@ -47,6 +56,11 @@ interface State {
   editingTextId: string | null;
   units: Units;
   showGuides: boolean;
+  /** 1 fits the spread in the window. */
+  zoom: number;
+  dialog: Dialog | null;
+  /** Photos ticked in the tray's Select mode; null outside it. */
+  traySelection: ReadonlySet<string> | null;
   toasts: Toast[];
   busy: { message: string; progress?: number } | null;
   blurb: { products: BlurbProduct[]; papers: BlurbPaper[] } | null;
@@ -66,7 +80,14 @@ interface State {
   setEditingText(frameId: string | null): void;
   setUnits(u: Units): void;
   setShowGuides(v: boolean): void;
-  toast(message: string, kind?: Toast["kind"]): void;
+  setZoom(zoom: number): void;
+  openDialog(dialog: Dialog | null): void;
+  setTraySelection(ids: ReadonlySet<string> | null): void;
+  toast(message: string, kind?: Toast["kind"], action?: Toast["action"]): void;
+  /** Report the change just made to the book, with a button that undoes it
+   * (and goes back to `spreadId`). */
+  toastUndo(message: string, spreadId?: string): void;
+  dismissToast(id: number): void;
   setBusy(b: State["busy"]): void;
 }
 
@@ -115,6 +136,9 @@ export const useStore = create<State>((set, get) => ({
   editingTextId: null,
   units: storedUnits(),
   showGuides: true,
+  zoom: 1,
+  dialog: null,
+  traySelection: null,
   toasts: [],
   busy: null,
   blurb: null,
@@ -139,20 +163,25 @@ export const useStore = create<State>((set, get) => ({
 
   go(view) {
     if (view.name !== "editor") {
-      set({ project: null, info: null, spreadId: null, selectedFrameId: null, maskFrameId: null });
+      set({ project: null, info: null, spreadId: null, selectedFrameId: null, maskFrameId: null, editingTextId: null, traySelection: null });
       void get().refreshProjects();
     }
-    set({ view });
+    set((s) => ({ view, dialog: null, toasts: s.toasts.filter((t) => !t.action) }));
   },
 
   async openProject(id) {
-    const [project, info, templates] = await Promise.all([
+    const loaded = await Promise.all([
       call<Project>("project.get", { projectId: id }),
       call<ProjectInfo>("project.info", { projectId: id }),
       call<TemplateInfo[]>("templates.list", { projectId: id }),
-    ]);
+    ]).catch((e) => {
+      get().toast(explain(e), "error");
+      void get().refreshProjects();
+    });
+    if (!loaded) return;
+    const [project, info, templates] = loaded;
     peekPhotos(project.photoIds.length === 0);
-    set({
+    set((s) => ({
       view: { name: "editor", projectId: id },
       project,
       info,
@@ -162,7 +191,12 @@ export const useStore = create<State>((set, get) => ({
       spreadId: project.spreads[0]?.id ?? null,
       selectedFrameId: null,
       maskFrameId: null,
-    });
+      editingTextId: null,
+      zoom: 1,
+      dialog: null,
+      traySelection: null,
+      toasts: s.toasts.filter((t) => !t.action),
+    }));
   },
 
   async reloadProject() {
@@ -176,6 +210,7 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({
       project,
       info,
+      toasts: s.toasts.filter((t) => t.revision === undefined || t.revision === project.revision),
       spreadId: project.spreads.some((x) => x.id === s.spreadId) || project.cover?.id === s.spreadId
         ? s.spreadId
         : project.spreads[0]?.id ?? null,
@@ -190,23 +225,17 @@ export const useStore = create<State>((set, get) => ({
       afterChange(set, get, r.project, r.canUndo, r.canRedo);
       return r.results;
     } catch (e) {
-      get().toast((e as Error).message, "error");
+      get().toast(explain(e), "error");
       return null;
     }
   },
 
   async undo() {
-    const p = get().project;
-    if (!p) return;
-    const r = await tracked(call<ApplyResult>("project.undo", { projectId: p.id }));
-    afterChange(set, get, r.project, r.canUndo, r.canRedo);
+    if (get().canUndo) await step(set, get, "project.undo");
   },
 
   async redo() {
-    const p = get().project;
-    if (!p) return;
-    const r = await tracked(call<ApplyResult>("project.redo", { projectId: p.id }));
-    afterChange(set, get, r.project, r.canUndo, r.canRedo);
+    if (get().canRedo) await step(set, get, "project.redo");
   },
 
   setSpread(id) {
@@ -232,15 +261,53 @@ export const useStore = create<State>((set, get) => ({
   setShowGuides(showGuides) {
     set({ showGuides });
   },
-  toast(message, kind = "info") {
-    const id = toastSeq++;
-    set((s) => ({ toasts: [...s.toasts, { id, message, kind }] }));
-    setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), kind === "error" ? 6000 : 3500);
+  setZoom(zoom) {
+    set({ zoom: Math.min(ZOOM_LIMITS[1], Math.max(ZOOM_LIMITS[0], zoom)) });
+  },
+  openDialog(dialog) {
+    set({ dialog });
+  },
+  setTraySelection(traySelection) {
+    set({ traySelection });
+  },
+  toast(message, kind = "info", action) {
+    addToast(set, get, { message, kind, action });
+  },
+  toastUndo(message, spreadId) {
+    addToast(set, get, {
+      message,
+      kind: "info",
+      revision: get().project?.revision,
+      action: { label: "Undo", run: () => void get().undo().then(() => spreadId && get().setSpread(spreadId)) },
+    });
+  },
+  dismissToast(id) {
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
   },
   setBusy(busy) {
     set({ busy });
   },
 }));
+
+function addToast(set: (fn: (s: State) => Partial<State>) => void, get: () => State, toast: Omit<Toast, "id">) {
+  const id = toastSeq++;
+  set((s) => ({ toasts: [...s.toasts, { ...toast, id }] }));
+  // Long enough to read; longer when there is something to press.
+  const ms = toast.action ? 10000 : toast.kind === "error" ? Math.max(6000, toast.message.length * 90) : 3500;
+  setTimeout(() => get().dismissToast(id), ms);
+}
+
+/** Undo or redo. */
+async function step(set: Parameters<typeof afterChange>[0], get: () => State, method: "project.undo" | "project.redo") {
+  const p = get().project;
+  if (!p) return;
+  try {
+    const r = await tracked(call<ApplyResult>(method, { projectId: p.id }));
+    afterChange(set, get, r.project, r.canUndo, r.canRedo);
+  } catch (e) {
+    get().toast(explain(e), "error");
+  }
+}
 
 function afterChange(
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
@@ -264,6 +331,7 @@ function afterChange(
     canUndo,
     canRedo,
     spreadId,
+    toasts: s.toasts.filter((t) => t.revision === undefined || t.revision === project.revision),
     selectedFrameId: s.selectedFrameId && allFrames.has(s.selectedFrameId) ? s.selectedFrameId : null,
     maskFrameId: s.maskFrameId && allFrames.has(s.maskFrameId) ? s.maskFrameId : null,
   });

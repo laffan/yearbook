@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { call } from "../lib/api";
+import { explain } from "../lib/errors";
 import { fmtLength, fromPt, toPt, type Units } from "../lib/geometry";
 import type { CoverKind, Project, Target } from "../lib/types";
 import { useStore } from "../store";
@@ -65,7 +66,7 @@ export function NewProjectDialog({ onClose }: { onClose: () => void }) {
       onClose();
       await openProject(project.id);
     } catch (e) {
-      toast((e as Error).message, "error");
+      toast(explain(e), "error");
       setCreating(false);
     }
   }
@@ -74,7 +75,7 @@ export function NewProjectDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      title="New photo book"
+      title="New Book"
       wide
       onClose={onClose}
       footer={
@@ -83,7 +84,7 @@ export function NewProjectDialog({ onClose }: { onClose: () => void }) {
             Cancel
           </button>
           <button className="btn primary" disabled={creating || (target === "diy" && (w < 72 || h < 72))} onClick={create}>
-            Create book
+            Create Book
           </button>
         </>
       }
@@ -95,13 +96,13 @@ export function NewProjectDialog({ onClose }: { onClose: () => void }) {
         </label>
 
         <div className="field span2">
-          <span>Output</span>
+          <span>Printing</span>
           <div className="choice-cards">
-            <button className={`choice ${target === "blurb" ? "on" : ""}`} onClick={() => { setTarget("blurb"); setPages(Math.max(pages, 20)); }}>
+            <button aria-pressed={target === "blurb"} className={`choice ${target === "blurb" ? "on" : ""}`} onClick={() => { setTarget("blurb"); setPages(Math.max(pages, 20)); }}>
               <strong>Blurb</strong>
               <small>Upload-ready interior and cover PDFs for blurb.com (PDF to Book).</small>
             </button>
-            <button className={`choice ${target === "diy" ? "on" : ""}`} onClick={() => { setTarget("diy"); setPages(16); }}>
+            <button aria-pressed={target === "diy"} className={`choice ${target === "diy" ? "on" : ""}`} onClick={() => { setTarget("diy"); setPages(16); }}>
               <strong>Print it yourself</strong>
               <small>Any size. Exports imposed signatures with crop and fold marks for home binding.</small>
             </button>
@@ -117,7 +118,7 @@ export function NewProjectDialog({ onClose }: { onClose: () => void }) {
                   <div className="size-group-label">{cat === "photo" ? "Photo books" : cat === "trade" ? "Trade books" : "Magazine"}</div>
                   <div className="size-options">
                     {list.map((p) => (
-                      <button key={p.id} className={`size-option ${productId === p.id ? "on" : ""}`} onClick={() => setProductId(p.id)}>
+                      <button key={p.id} aria-pressed={productId === p.id} className={`size-option ${productId === p.id ? "on" : ""}`} onClick={() => setProductId(p.id)}>
                         <span
                           className="size-swatch"
                           style={p.trimW >= p.trimH ? { width: 26, height: (26 * p.trimH) / p.trimW } : { width: (26 * p.trimW) / p.trimH, height: 26 }}
@@ -233,6 +234,7 @@ export function NewProjectDialog({ onClose }: { onClose: () => void }) {
         <div className="field">
           <span>Units</span>
           <Segmented<Units>
+            label="Units"
             value={units}
             onChange={setUnits}
             options={[
@@ -244,7 +246,7 @@ export function NewProjectDialog({ onClose }: { onClose: () => void }) {
       </div>
       {library.albums.length === 0 && (
         <p className="hint">
-          <Icon name="image" size={14} /> Tip: you can create the book now and import photos from inside the editor.
+          <Icon name="image" size={14} /> You can make the book now and import photos later.
         </p>
       )}
     </Modal>

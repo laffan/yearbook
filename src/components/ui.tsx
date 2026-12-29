@@ -1,5 +1,8 @@
-import { useState, type ReactNode } from "react";
-import { useLayer } from "../lib/layers";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { focusables, useLayer } from "../lib/layers";
+import { isIPad } from "../lib/runtime";
+import type { Toast } from "../store";
 
 const paths: Record<string, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -79,6 +82,13 @@ const paths: Record<string, ReactNode> = {
       <path d="M15 4v16" />
     </>
   ),
+  rotateLeft: <path d="M4 12a8 8 0 102.3-5.7M4 4v5h5" />,
+  guides: (
+    <>
+      <rect x="4" y="4" width="16" height="16" rx="1" />
+      <path d="M8 4v16M4 16h16" strokeDasharray="2 2.5" />
+    </>
+  ),
   pencil: <path d="M4 20l1-4L16 5l3 3L8 19zM13.5 7.5l3 3" />,
   share: <path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2" />,
   sparkle: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />,
@@ -125,12 +135,14 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
 }) {
-  useLayer(onClose);
+  const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useLayer(onClose, { ref });
   return (
-    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-label={title}>
+    <div className="modal-backdrop" data-modal onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal ${wide ? "wide" : ""}`} ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-layer>
         <header>
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="Close">
             <Icon name="x" />
           </button>
@@ -142,26 +154,64 @@ export function Modal({
   );
 }
 
+/** Where a popover opens: below (or above) an element, or at a point. */
+export type PopoverAnchor = DOMRect | { x: number; y: number };
+
 /**
- * A menu or small panel next to what opened it. Closes on Escape and on a
- * click or tap anywhere else, which does nothing more than close it.
+ * A menu or small panel next to what opened it, kept inside the window.
+ * Closes on Escape and on a click or tap anywhere else, which does nothing
+ * more than close it.
  */
 export function Popover({
+  anchor,
   onClose,
   menu,
+  label,
   className = "",
-  style,
   children,
 }: {
+  anchor: PopoverAnchor;
   onClose: () => void;
-  /** A list of commands: also closes when one is chosen. */
+  /** A list of commands: arrow keys move through it, choosing one closes it. */
   menu?: boolean;
+  label?: string;
   className?: string;
-  style?: React.CSSProperties;
   children: ReactNode;
 }) {
-  useLayer(onClose);
-  return (
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  useLayer(onClose, { ref });
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const edge = 8;
+    const { offsetWidth: w, offsetHeight: h } = el;
+    const r = "width" in anchor ? anchor : new DOMRect(anchor.x, anchor.y, 0, 0);
+    const gap = r.height ? 4 : 0;
+    const left = Math.max(edge, Math.min(r.left, window.innerWidth - w - edge));
+    const below = r.bottom + gap;
+    const top = below + h + edge <= window.innerHeight ? below : r.top - gap - h;
+    setPlace({ left, top: Math.max(edge, Math.min(top, window.innerHeight - h - edge)) });
+  }, [anchor]);
+
+  // What it points at moves when the window changes size.
+  useEffect(() => {
+    window.addEventListener("resize", onClose);
+    return () => window.removeEventListener("resize", onClose);
+  }); // onClose is a new function each time
+
+  function onKeyDown(e: React.KeyboardEvent) {
+    if (!menu || !ref.current) return;
+    const items = focusables(ref.current);
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const next = { ArrowDown: i + 1, ArrowUp: i < 0 ? items.length - 1 : i - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (next === undefined || (e.target as HTMLElement).matches("input")) return;
+    e.preventDefault();
+    items[(next + items.length) % items.length]?.focus();
+  }
+
+  return createPortal(
     <>
       <div
         className="popover-backdrop"
@@ -176,18 +226,26 @@ export function Popover({
         }}
       />
       <div
+        ref={ref}
         className={`${menu ? "menu" : "popover"} ${className}`}
         role={menu ? "menu" : "dialog"}
-        style={style}
+        aria-modal={menu ? undefined : true}
+        aria-label={label}
+        tabIndex={-1}
+        data-layer
+        // Not `visibility`, which would keep focus from going in.
+        style={place ?? { left: 0, top: 0, opacity: 0 }}
         onPointerDown={(e) => e.stopPropagation()}
+        onKeyDown={onKeyDown}
         onClick={(e) => {
           e.stopPropagation();
-          if (menu && (e.target as HTMLElement).closest("button")) onClose();
+          if (menu && (e.target as HTMLElement).closest("button.menu-item")) onClose();
         }}
       >
         {children}
       </div>
-    </>
+    </>,
+    document.body,
   );
 }
 
@@ -209,47 +267,105 @@ export function PopoverButton({
   popoverClass?: string;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
   return (
-    <div className="popover-wrap">
+    <>
       <button
-        className={className}
+        className={`${className} ${anchor ? "open" : ""}`}
         title={title}
         aria-label={ariaLabel}
         aria-haspopup={menu ? "menu" : "dialog"}
-        aria-expanded={open}
+        aria-expanded={!!anchor}
         onClick={(e) => {
           e.stopPropagation();
-          setOpen(!open);
+          setAnchor(anchor ? null : e.currentTarget.getBoundingClientRect());
+        }}
+        // Down opens a menu, as it does for the system's own.
+        onKeyDown={(e) => {
+          if (!menu || anchor || e.key !== "ArrowDown") return;
+          e.preventDefault();
+          e.stopPropagation();
+          setAnchor(e.currentTarget.getBoundingClientRect());
         }}
       >
         {label}
       </button>
-      {open && (
-        <Popover menu={menu} className={popoverClass} onClose={() => setOpen(false)}>
+      {anchor && (
+        <Popover anchor={anchor} menu={menu} label={ariaLabel ?? title} className={popoverClass} onClose={() => setAnchor(null)}>
           {children}
         </Popover>
       )}
-    </div>
+    </>
   );
 }
 
+/** One line of a menu. `checked` (true or false) keeps room for a tick. */
+export function MenuItem({
+  children,
+  onClick,
+  checked,
+  radio,
+  disabled,
+  danger,
+  shortcut,
+}: {
+  children: ReactNode;
+  onClick: () => void;
+  checked?: boolean;
+  /** One of several, rather than on or off. */
+  radio?: boolean;
+  disabled?: boolean;
+  danger?: boolean;
+  shortcut?: string;
+}) {
+  return (
+    <button
+      role={checked === undefined ? "menuitem" : radio ? "menuitemradio" : "menuitemcheckbox"}
+      aria-checked={checked}
+      className={`menu-item ${danger ? "danger" : ""} ${checked === undefined ? "" : "checkable"}`}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {checked !== undefined && <span className="tick">{checked && <Icon name="check" size={14} />}</span>}
+      <span className="menu-text">{children}</span>
+      {shortcut && !isIPad && <kbd>{shortcut}</kbd>}
+    </button>
+  );
+}
+
+export const MenuSeparator = () => <div className="menu-separator" role="separator" />;
+
+/** One choice out of a few. Arrow keys move between them, as in any radio group. */
 export function Segmented<T extends string>({
   value,
   options,
   onChange,
+  label,
+  className = "segmented",
 }: {
   value: T;
   options: { value: T; label: string }[];
   onChange: (v: T) => void;
+  label?: string;
+  className?: string;
 }) {
+  function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!by) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const i = (options.findIndex((o) => o.value === value) + by + options.length) % options.length;
+    onChange(options[i].value);
+    (e.currentTarget.children[i] as HTMLElement).focus();
+  }
   return (
-    <div className="segmented" role="radiogroup">
+    <div className={className} role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
       {options.map((o) => (
         <button
           key={o.value}
           role="radio"
           aria-checked={value === o.value}
+          tabIndex={value === o.value ? 0 : -1}
           className={value === o.value ? "on" : ""}
           onClick={() => onChange(o.value)}
         >
@@ -260,14 +376,29 @@ export function Segmented<T extends string>({
   );
 }
 
-export function Toasts({ toasts }: { toasts: { id: number; message: string; kind: string }[] }) {
-  return (
-    <div className="toasts" aria-live="polite">
-      {toasts.map((t) => (
+export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
+  const list = (errors: boolean) =>
+    toasts
+      .filter((t) => (t.kind === "error") === errors)
+      .map((t) => (
         <div key={t.id} className={`toast ${t.kind}`}>
-          {t.message}
+          <span>{t.message}</span>
+          {t.action && (
+            <button
+              onClick={() => {
+                onDismiss(t.id);
+                t.action?.run();
+              }}
+            >
+              {t.action.label}
+            </button>
+          )}
         </div>
-      ))}
+      ));
+  return (
+    <div className="toasts">
+      <div role="status">{list(false)}</div>
+      <div role="alert">{list(true)}</div>
     </div>
   );
 }
@@ -276,8 +407,17 @@ export function ProgressOverlay({ message, progress }: { message: string; progre
   return (
     <div className="progress-overlay">
       <div className="progress-card">
-        <div className="progress-msg">{message}</div>
-        <div className="progress-bar">
+        <div className="progress-msg" role="status">
+          {message}
+        </div>
+        <div
+          className="progress-bar"
+          role="progressbar"
+          aria-label={message}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={progress === undefined ? undefined : Math.round(progress * 100)}
+        >
           <div
             className={progress === undefined ? "indeterminate" : ""}
             style={progress === undefined ? undefined : { width: `${Math.round(progress * 100)}%` }}

@@ -2,6 +2,7 @@
 // through here, so a failure is always shown, never reported as success.
 
 import { useStore } from "../store";
+import { explain, explainImport } from "./errors";
 import type { ImportProgress } from "./api";
 import type { ImportReport } from "./types";
 
@@ -22,7 +23,7 @@ export async function runImport(
       setBusy({ message: `Importing photos (${done}/${total})`, progress: total ? done / total : 0 }),
     );
   } catch (e) {
-    toast(`The photos could not be imported: ${errorMessage(e)}`, "error");
+    toast(`The photos were not imported. ${explain(e)}`, "error");
     return null;
   } finally {
     setBusy(null);
@@ -30,15 +31,8 @@ export async function runImport(
   if (!report) return null;
   await refreshLibrary();
   const { imported, existing, errors } = report;
-  if (errors.length) {
-    toast(`${photoCount(errors.length)} could not be imported: ${errors[0].message}`, "error");
-  }
+  if (errors.length) toast(explainImport(errors), "error");
   return { ids: [...new Set([...imported.map((p) => p.id), ...existing])], added: imported.length, existing: existing.length };
-}
-
-function errorMessage(e: unknown): string {
-  if (typeof e === "string") return e;
-  return (e as { message?: string })?.message ?? String(e);
 }
 
 /** Add photos to the open book. Returns whether it now has them. */

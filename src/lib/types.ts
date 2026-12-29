@@ -224,7 +224,7 @@ export interface ExportReport {
 export interface ImportReport {
   imported: Photo[];
   existing: string[];
-  errors: { path: string; message: string }[];
+  errors: { path: string; code: string; message: string }[];
 }
 
 // Editing operations (crates/yearbook-core/src/ops.rs)
@@ -284,6 +284,7 @@ export type Op =
   | { op: "swapPhotos"; a: string; b: string }
   | { op: "clearFrame"; frameId: string }
   | { op: "deleteFrame"; frameId: string }
+  | { op: "duplicateFrame"; frameId: string }
   | { op: "arrangeFrame"; frameId: string; to: "front" | "back" | "forward" | "backward" }
   | { op: "setBackground"; spreadId: string; color?: string | null; side?: "left" | "right" }
   | { op: "addPhotos"; photoIds: string[] }

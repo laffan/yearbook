@@ -13,7 +13,7 @@ export interface TemplateChoice {
 
 function TemplateThumb({ t, aspect, selected, onClick }: { t: TemplateInfo | null; aspect: number; selected: boolean; onClick: () => void }) {
   return (
-    <button className={`tpl ${selected ? "on" : ""}`} onClick={onClick} title={t?.name ?? "Blank"}>
+    <button className={`tpl ${selected ? "on" : ""}`} aria-pressed={selected} onClick={onClick} title={t?.name ?? "Blank"}>
       <div className="tpl-page" style={{ aspectRatio: `${aspect}` }}>
         {t?.scope === "spread" && <div className="tpl-gutter" />}
         {t?.slots.map((s, i) => (
@@ -69,6 +69,7 @@ function SpacingSettings() {
         <input
           type="number"
           className="text-input narrow"
+          aria-label={`Edge margin (${units})`}
           min={0}
           step={step}
           value={fmt(margin)}
@@ -97,6 +98,7 @@ function SpacingSettings() {
         <input
           type="number"
           className="text-input narrow"
+          aria-label={`Gap between photos (${units})`}
           min={0}
           step={step}
           value={fmt(gap)}
@@ -155,7 +157,7 @@ export function TemplatePicker({
 
   return (
     <Modal
-      title={mode === "new" ? "Add a spread" : isCover ? "Cover layout" : "Change layout"}
+      title={mode === "new" ? "Add Spread" : isCover ? "Cover Layout" : "Change Layout"}
       wide
       onClose={onClose}
       footer={
@@ -176,13 +178,14 @@ export function TemplatePicker({
               }
             }}
           >
-            {mode === "new" ? "Add spread" : "Apply layout"}
+            {mode === "new" ? "Add Spread" : "Apply Layout"}
           </button>
         </>
       }
     >
       <SpacingSettings />
       <Segmented
+        label="Layout for"
         value={kind}
         onChange={setKind}
         options={[
@@ -193,6 +196,7 @@ export function TemplatePicker({
       {mode === "apply" && kind === "pages" && (
         <div className="side-picker">
           <Segmented
+            label="Page"
             value={side}
             onChange={setSide}
             options={[

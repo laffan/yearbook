@@ -95,7 +95,7 @@ export async function importFiles(
     const res = await fetch(`/upload?${q}`, { method: "POST", body: f });
     const body = await res.json();
     if (body.ok) reports.push(body.result);
-    else reports.push({ imported: [], existing: [], errors: [{ path: f.name, message: body.error?.message }] });
+    else reports.push({ imported: [], existing: [], errors: [{ path: f.name, code: body.error?.code ?? "error", message: body.error?.message }] });
     done++;
   }
   onProgress?.(files.length, files.length);
@@ -121,8 +121,7 @@ export async function pickAndImport(
     const unique = [...new Set(list)];
     const report = await importPaths(unique, albumId, opts.onProgress);
     for (const path of new Set(list.filter((p, i) => list.indexOf(p) !== i))) {
-      const name = decodeURIComponent(path.split("/").pop() ?? path);
-      report.errors.push({ path, message: `more than one selected photo is named ${name}; import them one at a time` });
+      report.errors.push({ path, code: "duplicateName", message: "more than one selected photo has this name" });
     }
     return report;
   }

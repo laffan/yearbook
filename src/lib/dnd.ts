@@ -5,12 +5,15 @@ import { create } from "zustand";
 import { beginDrag } from "./drag";
 
 export interface DragState {
+  /** The one picked up. */
   photoId: string;
+  /** All that come along, in the tray's order. */
+  photoIds: string[];
   x: number;
   y: number;
 }
 
-type DropHandler = (photoId: string, clientX: number, clientY: number) => void;
+type DropHandler = (photoIds: string[], clientX: number, clientY: number) => void;
 
 interface DndStore {
   drag: DragState | null;
@@ -33,18 +36,19 @@ export function registerDropTarget(key: string, handler: DropHandler): () => voi
 }
 
 /** Call from onPointerDown on a draggable photo. */
-export function beginPhotoDrag(e: React.PointerEvent, photoId: string) {
-  const show = (x: number, y: number) => useDnd.getState().set({ photoId, x, y });
+export function beginPhotoDrag(e: React.PointerEvent, photoId: string, photoIds: string[], onPickUp?: () => void) {
+  const show = (x: number, y: number) => useDnd.getState().set({ photoId, photoIds, x, y });
   beginDrag(e, {
     start(x, y) {
       document.body.classList.add("dragging-photo");
+      onPickUp?.();
       show(x, y);
     },
     move: show,
     drop(x, y) {
       const target = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-target]");
       const handler = target ? dropTargets.get(target.dataset.dropTarget!) : undefined;
-      handler?.(photoId, x, y);
+      handler?.(photoIds, x, y);
     },
     end() {
       document.body.classList.remove("dragging-photo");

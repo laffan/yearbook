@@ -1,11 +1,12 @@
 import { useState } from "react";
+import { attempt } from "../lib/actions";
 import { call, confirmAction, pickAndImport, thumbUrl } from "../lib/api";
 import { fmtLength } from "../lib/geometry";
 import { photoCount, runImport } from "../lib/importPhotos";
+import { isIPad, windowBar } from "../lib/platform";
 import type { Album } from "../lib/types";
 import { useStore } from "../store";
-import { NewProjectDialog } from "./NewProjectDialog";
-import { Icon, Modal, PopoverButton } from "./ui";
+import { Icon, MenuItem, MenuSeparator, Modal, PopoverButton } from "./ui";
 
 function timeAgo(ms: number): string {
   const d = (Date.now() - ms) / 1000;
@@ -16,18 +17,16 @@ function timeAgo(ms: number): string {
 }
 
 export function Home() {
-  const { projects, library, openProject, go, units, refreshLibrary, refreshProjects, toast, blurb } =
-    useStore();
-  const [newProject, setNewProject] = useState(false);
-  const [newAlbum, setNewAlbum] = useState(false);
+  const { projects, library, openProject, go, units, refreshLibrary, refreshProjects, toast, blurb, dialog, openDialog } = useStore();
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
 
   const productName = (id?: string | null) => blurb?.products.find((p) => p.id === id)?.name;
 
   async function createAlbum(name: string, importNow: boolean) {
-    const album = await call<Album>("album.create", { name });
+    const album = await attempt(call<Album>("album.create", { name }));
+    if (!album) return;
     await refreshLibrary();
-    setNewAlbum(false);
+    openDialog(null);
     if (importNow) {
       const r = await runImport((onProgress) => pickAndImport(album.id, { onProgress }));
       if (r?.ids.length) toast(`Imported ${photoCount(r.ids.length)}`, "success");
@@ -35,9 +34,18 @@ export function Home() {
     go({ name: "album", albumId: album.id });
   }
 
+  /** Do something to the list of books, and show it. */
+  const change = (work: Promise<unknown>) => void attempt(work).then(refreshProjects);
+
+  function rename() {
+    if (!renaming?.name.trim()) return;
+    setRenaming(null);
+    change(call("project.apply", { projectId: renaming.id, ops: [{ op: "rename", name: renaming.name.trim() }] }));
+  }
+
   return (
     <div className="home">
-      <header className="home-header">
+      <header className="home-header" {...windowBar}>
         <div className="brand">
           <Icon name="book" size={22} /> Yearbook
         </div>
@@ -45,54 +53,48 @@ export function Home() {
 
       <section className="home-section">
         <div className="section-head">
-          <h1>Projects</h1>
-          <button className="btn primary" onClick={() => setNewProject(true)}>
-            <Icon name="plus" /> New project
+          <h1>Books</h1>
+          <button className="btn primary" onClick={() => openDialog("newBook")}>
+            <Icon name="plus" /> New Book
           </button>
         </div>
+        {projects.length === 0 && (
+          <div className="empty-state">
+            <Icon name="book" size={40} />
+            <p>No books yet. Make one with New Book; you can add the photos now or later.</p>
+          </div>
+        )}
         <div className="card-grid">
-          <button className="card new-card" onClick={() => setNewProject(true)}>
-            <Icon name="plus" size={28} />
-            <span>New photo book</span>
-          </button>
           {projects.map((p) => (
-            <div key={p.id} className="card project-card" onClick={() => openProject(p.id)} role="button" tabIndex={0}>
-              <div className="card-cover">
-                {p.previewPhotoId ? <img src={thumbUrl(p.previewPhotoId)} alt="" draggable={false} /> : <Icon name="book" size={32} />}
-              </div>
-              <div className="card-meta">
-                <div className="card-title">{p.name}</div>
-                <div className="card-sub">
-                  {p.target === "blurb" ? productName(p.product) ?? "Blurb" : `Print yourself · ${fmtLength(p.width, units, 2)} × ${fmtLength(p.height, units, 2)}`}
-                </div>
-                <div className="card-sub">
-                  {p.pageCount} pages · edited {timeAgo(p.updatedAt)}
-                </div>
-              </div>
+            <div key={p.id} className="card project-card">
+              <button className="card-open" onClick={() => openProject(p.id)}>
+                <span className="card-cover">
+                  {p.previewPhotoId ? <img src={thumbUrl(p.previewPhotoId)} alt="" draggable={false} /> : <Icon name="book" size={32} />}
+                </span>
+                <span className="card-meta">
+                  <span className="card-title">{p.name}</span>
+                  <span className="card-sub">
+                    {p.target === "blurb" ? productName(p.product) ?? "Blurb" : `Print yourself · ${fmtLength(p.width, units, 2)} × ${fmtLength(p.height, units, 2)}`}
+                  </span>
+                  <span className="card-sub">
+                    {p.pageCount} pages · edited {timeAgo(p.updatedAt)}
+                  </span>
+                </span>
+              </button>
               <PopoverButton menu className="icon-btn card-menu-btn" ariaLabel={`Actions for ${p.name}`} label={<Icon name="more" />}>
-                <button role="menuitem" onClick={() => setRenaming({ id: p.id, name: p.name })}>
-                  Rename
-                </button>
-                <button
-                  role="menuitem"
+                <MenuItem onClick={() => setRenaming({ id: p.id, name: p.name })}>Rename…</MenuItem>
+                <MenuItem onClick={() => change(call("project.duplicate", { projectId: p.id }))}>Duplicate</MenuItem>
+                <MenuSeparator />
+                <MenuItem
+                  danger
                   onClick={async () => {
-                    await call("project.duplicate", { projectId: p.id });
-                    await refreshProjects();
+                    if (await confirmAction(`Delete the book “${p.name}”? This cannot be undone.`, "Delete")) {
+                      change(call("project.delete", { projectId: p.id }));
+                    }
                   }}
                 >
-                  Duplicate
-                </button>
-                <button
-                  role="menuitem"
-                  className="danger"
-                  onClick={async () => {
-                    if (!(await confirmAction(`Delete “${p.name}”? This cannot be undone.`, "Delete"))) return;
-                    await call("project.delete", { projectId: p.id });
-                    await refreshProjects();
-                  }}
-                >
-                  Delete
-                </button>
+                  Delete…
+                </MenuItem>
               </PopoverButton>
             </div>
           ))}
@@ -102,8 +104,8 @@ export function Home() {
       <section className="home-section">
         <div className="section-head">
           <h1>Albums</h1>
-          <button className="btn" onClick={() => setNewAlbum(true)}>
-            <Icon name="plus" /> New album
+          <button className="btn" onClick={() => openDialog("newAlbum")}>
+            <Icon name="plus" /> New Album
           </button>
         </div>
         {library.albums.length === 0 && (
@@ -125,34 +127,36 @@ export function Home() {
               </div>
               <div className="card-meta">
                 <div className="card-title">{a.name}</div>
-                <div className="card-sub">{a.photoIds.length} photos</div>
+                <div className="card-sub">{photoCount(a.photoIds.length)}</div>
               </div>
             </button>
           ))}
         </div>
       </section>
 
-      {newProject && <NewProjectDialog onClose={() => setNewProject(false)} />}
-      {newAlbum && <NewAlbumDialog onClose={() => setNewAlbum(false)} onCreate={createAlbum} />}
+      {dialog === "newAlbum" && <NewAlbumDialog onClose={() => openDialog(null)} onCreate={createAlbum} />}
       {renaming && (
         <Modal
-          title="Rename project"
+          title="Rename Book"
           onClose={() => setRenaming(null)}
           footer={
             <button
               className="btn primary"
-              onClick={async () => {
-                const r = renaming;
-                setRenaming(null);
-                await call("project.apply", { projectId: r.id, ops: [{ op: "rename", name: r.name }] });
-                await refreshProjects();
-              }}
+              disabled={!renaming.name.trim()}
+              onClick={rename}
             >
-              Save
+              Rename
             </button>
           }
         >
-          <input className="text-input" autoFocus value={renaming.name} onChange={(e) => setRenaming({ ...renaming, name: e.target.value })} />
+          <input
+            className="text-input"
+            autoFocus
+            aria-label="Book title"
+            value={renaming.name}
+            onChange={(e) => setRenaming({ ...renaming, name: e.target.value })}
+            onKeyDown={(e) => e.key === "Enter" && rename()}
+          />
         </Modal>
       )}
     </div>
@@ -163,22 +167,29 @@ function NewAlbumDialog({ onClose, onCreate }: { onClose: () => void; onCreate: 
   const [name, setName] = useState("");
   return (
     <Modal
-      title="New album"
+      title="New Album"
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={() => onCreate(name || "New album", false)}>
-            Create empty
+            Create Empty
           </button>
           <button className="btn primary" onClick={() => onCreate(name || "New album", true)}>
-            Create and import photos…
+            {isIPad ? "Create and Import from Photos…" : "Create and Import Photos…"}
           </button>
         </>
       }
     >
       <label className="field">
         <span>Album name</span>
-        <input className="text-input" autoFocus placeholder="Summer 2026" value={name} onChange={(e) => setName(e.target.value)} />
+        <input
+          className="text-input"
+          autoFocus
+          placeholder="Summer 2026"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && onCreate(name || "New album", false)}
+        />
       </label>
     </Modal>
   );

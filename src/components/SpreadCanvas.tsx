@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { placePhotos } from "../lib/actions";
 import { previewUrl } from "../lib/api";
+import { useCanvasZoom } from "../lib/canvasZoom";
+import { shortcutLabel } from "../lib/commands";
 import { registerDropTarget, useDnd } from "../lib/dnd";
 import {
   clampCrop,
@@ -15,7 +19,8 @@ import { textHeight } from "../lib/text";
 import type { Crop, Frame, Op, Photo } from "../lib/types";
 import { currentSpread, useStore } from "../store";
 import { FrameImage, spreadGeometry, SpreadView, TextBox, type SpreadGeometry } from "./SpreadView";
-import { Icon } from "./ui";
+import { CommandButton, ToolRow, type Tool } from "./ToolRow";
+import { Icon, MenuItem, MenuSeparator } from "./ui";
 
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -34,14 +39,15 @@ interface Guide {
   at: number;
 }
 
-export function SpreadCanvas() {
-  const store = useStore();
-  const { project, info, photos, selectedFrameId, maskFrameId, apply, select, enterMask, showGuides, toast, editingTextId, setEditingText } = store;
+/** `toolSlot`: where the crop controls go, in the row above the page. */
+export function SpreadCanvas({ toolSlot }: { toolSlot: HTMLElement | null }) {
+  const { project, info, photos, selectedFrameId, maskFrameId, apply, select, enterMask, showGuides, toast, editingTextId, setEditingText, zoom, setZoom } =
+    useStore();
   const spread = useStore(currentSpread);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 800, h: 500 });
-  const [zoom, setZoom] = useState(1);
   const [drafts, setDraftsState] = useState<Record<string, Frame>>({});
   const draftsRef = useRef<Record<string, Frame>>({});
   const setDrafts = useCallback((fn: (d: Record<string, Frame>) => Record<string, Frame>) => {
@@ -53,6 +59,8 @@ export function SpreadCanvas() {
   const [fading, setFading] = useState<Guide[]>([]);
   const fadeTimer = useRef<number | undefined>(undefined);
   const gesture = useRef<Gesture | null>(null);
+  /** What was selected before the finger now down selected something else. */
+  const selectedBefore = useRef<string | null>(null);
   // Manual double-click/tap detection (pointer capture swallows dblclick).
   const lastTap = useRef<{ id: string; t: number; x: number; y: number } | null>(null);
   const drag = useDnd((s) => s.drag);
@@ -109,10 +117,16 @@ export function SpreadCanvas() {
   }, [drag, toPt, frameAt]);
 
   useEffect(() => {
-    return registerDropTarget("canvas", (photoId, cx, cy) => {
+    return registerDropTarget("canvas", (photoIds, cx, cy) => {
       if (!project || !spread || !geom) return;
       const [x, y] = toPt(cx, cy);
       const hit = frameAt(x, y);
+      if (photoIds.length > 1) {
+        const { setTraySelection } = useStore.getState();
+        void placePhotos(photoIds, { frameId: hit?.id ?? null, x }).then((left) => setTraySelection(left.length ? new Set(left) : null));
+        return;
+      }
+      const [photoId] = photoIds;
       if (hit) {
         void apply([{ op: "placePhoto", frameId: hit.id, photoId }]).then(() => select(hit.id));
         return;
@@ -214,6 +228,7 @@ export function SpreadCanvas() {
 
   // ---- gestures ------------------------------------------------------------
   function startGesture(e: React.PointerEvent, g: Gesture) {
+    if (!e.isPrimary) return; // a second finger pinches (lib/canvasZoom.ts)
     e.stopPropagation();
     e.preventDefault();
     gesture.current = g;
@@ -333,54 +348,48 @@ export function SpreadCanvas() {
     });
   }
 
-  // Wheel / pinch zoom of the image in mask mode.
+  // The wheel zooms the photo being cropped (with Ctrl it is a pinch).
   function onWheel(e: React.WheelEvent) {
-    if (!maskFrameId) return;
-    const f = frames.find((x) => x.id === maskFrameId);
-    const p = f?.photoId ? photos.get(f.photoId) : undefined;
-    if (!f || !p) return;
-    const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
-    const crop = clampCrop(f, { ...f.crop, zoom: Math.min(8, Math.max(1, f.crop.zoom * factor)) }, p.width, p.height);
+    if (e.ctrlKey || !mask || !maskPhoto) return;
+    cropTo(mask, maskPhoto, mask.crop.zoom * Math.exp(-e.deltaY * 0.002));
+  }
+
+  function cropTo(f: Frame, photo: Photo, cropZoom: number) {
+    const crop = clampCrop(f, { ...f.crop, zoom: Math.min(8, Math.max(1, cropZoom)) }, photo.width, photo.height);
     setDrafts((d) => ({ ...d, [f.id]: { ...f, crop } }));
     scheduleCommit(f.id, crop);
   }
 
-  // Pinch to zoom the photo in mask mode (Safari/WKWebView gesture events:
-  // trackpad pinch on macOS, two-finger pinch on iPad).
-  const pinchRef = useRef<{ frame: Frame; photo: Photo } | null>(null);
-  const maskInfo = useRef<{ frame: Frame | null; photo: Photo | undefined }>({ frame: null, photo: undefined });
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    type GestureEv = Event & { scale: number };
-    const start = (e: Event) => {
-      const { frame, photo } = maskInfo.current;
-      if (!frame || !photo) return;
-      e.preventDefault();
-      pinchRef.current = { frame, photo };
-    };
-    const change = (e: Event) => {
-      const p = pinchRef.current;
-      if (!p) return;
-      e.preventDefault();
-      const zoom = Math.min(8, Math.max(1, p.frame.crop.zoom * (e as GestureEv).scale));
-      const crop = clampCrop(p.frame, { ...p.frame.crop, zoom }, p.photo.width, p.photo.height);
-      setDrafts((d) => ({ ...d, [p.frame.id]: { ...p.frame, crop } }));
-      scheduleCommitRef.current?.(p.frame.id, crop);
-    };
-    const end = () => {
-      pinchRef.current = null;
-    };
-    el.addEventListener("gesturestart", start);
-    el.addEventListener("gesturechange", change);
-    el.addEventListener("gestureend", end);
-    return () => {
-      el.removeEventListener("gesturestart", start);
-      el.removeEventListener("gesturechange", change);
-      el.removeEventListener("gestureend", end);
-    };
-  }, [setDrafts]);
-  const scheduleCommitRef = useRef<((id: string, c: Crop) => void) | null>(null);
+  const mask = maskFrameId ? frames.find((f) => f.id === maskFrameId) ?? null : null;
+  const maskPhoto = mask?.photoId ? photos.get(mask.photoId) : undefined;
+  const cropped = useRef<{ frame: Frame; photo: Photo } | null>(null);
+
+  useCanvasZoom({
+    scroller: scrollRef,
+    stage: stageRef,
+    scale,
+    onPinchStart() {
+      // Put back what the first finger had begun to move or select.
+      const g = gesture.current;
+      gesture.current = null;
+      lastTap.current = null;
+      setGuides([]);
+      if (g) {
+        setDrafts((d) => {
+          const rest = { ...d };
+          delete rest[g.id];
+          return rest;
+        });
+        if (g.kind === "move") select(selectedBefore.current);
+      }
+      cropped.current = mask && maskPhoto ? { frame: mask, photo: maskPhoto } : null;
+      return !!cropped.current;
+    },
+    onCropPinch(factor) {
+      const c = cropped.current;
+      if (c) cropTo(c.frame, c.photo, c.frame.crop.zoom * factor);
+    },
+  });
 
   const commitTimer = useRef<number | undefined>(undefined);
   function scheduleCommit(frameId: string, crop: Crop) {
@@ -390,14 +399,30 @@ export function SpreadCanvas() {
 
   if (!project || !spread || !geom) return <div className="canvas-wrap" ref={wrapRef} />;
 
-  const mask = maskFrameId ? frames.find((f) => f.id === maskFrameId) ?? null : null;
-  const maskPhoto = mask?.photoId ? photos.get(mask.photoId) : undefined;
-  maskInfo.current = { frame: mask, photo: maskPhoto };
-  scheduleCommitRef.current = scheduleCommit;
-
   const pad = geom.bleed;
   const W = (geom.w + 2 * pad) * scale;
   const H = (geom.h + 2 * pad) * scale;
+
+  /** The frame as a control: Tab reaches it, Return or Space selects it. */
+  const asControl = (f: Frame, label: string) => ({
+    role: "button",
+    tabIndex: 0,
+    "aria-label": label,
+    "aria-pressed": f.id === selectedFrameId,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if ((e.key !== "Enter" && e.key !== " ") || e.target !== e.currentTarget) return;
+      if (f.id === selectedFrameId && e.key === "Enter") return; // crops or edits (Editor.tsx)
+      e.preventDefault();
+      e.stopPropagation();
+      select(f.id);
+    },
+    // A screen reader's click comes without the pointer events.
+    onClick: (e: React.MouseEvent) => e.detail === 0 && select(f.id),
+  });
+
+  /** Keys act on what was pressed last, not on a button used before it. (A
+   * drag cancels the press, and with it the browser's own change of focus.) */
+  const takeFocus = (e: React.PointerEvent<HTMLElement>) => e.currentTarget.focus({ preventScroll: true });
 
   const renderFrame = (f: Frame) => {
     if (f.text) return renderText(f);
@@ -416,7 +441,10 @@ export function SpreadCanvas() {
           height: f.h * scale,
           transform: f.rotation ? `rotate(${f.rotation}deg)` : undefined,
         }}
+        {...asControl(f, photo ? `Photo ${photo.filename}` : "Empty frame")}
         onPointerDown={(e) => {
+          if (!e.isPrimary) return;
+          takeFocus(e);
           if (maskFrameId && maskFrameId !== f.id) {
             enterMask(null);
           }
@@ -435,6 +463,7 @@ export function SpreadCanvas() {
             }
           }
           lastTap.current = { id: f.id, t: now, x: e.clientX, y: e.clientY };
+          selectedBefore.current = selectedFrameId;
           select(f.id);
           startGesture(e, { kind: "move", id: f.id, start: toPt(e.clientX, e.clientY), orig: f, moved: false });
         }}
@@ -474,7 +503,7 @@ export function SpreadCanvas() {
     const above = Math.max(20, (box.h - 38 - H) / 2) + (f.y + pad) * scale;
     const below = Math.abs(f.rotation) <= 45 && above < (isIPad ? 64 : 36);
     return (
-      <div className={`handles ${Math.min(w, h) < 60 ? "compact" : ""}`}>
+      <div className={`handles ${Math.min(w, h) < 60 ? "compact" : ""}`} aria-hidden="true">
         {shown.map((x) => (
           <span
             key={x}
@@ -511,22 +540,27 @@ export function SpreadCanvas() {
           height: f.h * scale,
           transform: f.rotation ? `rotate(${f.rotation}deg)` : undefined,
         }}
+        {...(editing ? {} : asControl(f, `Text: ${t.text}`))}
         onPointerDown={(e) => {
           if (editing) {
             e.stopPropagation();
             return;
           }
+          if (!e.isPrimary) return;
+          takeFocus(e);
           if (maskFrameId) enterMask(null);
           const now = performance.now();
           const lt = lastTap.current;
           if (lt && lt.id === f.id && now - lt.t < 400 && Math.hypot(lt.x - e.clientX, lt.y - e.clientY) < 10) {
             lastTap.current = null;
             e.stopPropagation();
+            e.preventDefault(); // the press would take focus from the text field
             select(f.id);
             setEditingText(f.id);
             return;
           }
           lastTap.current = { id: f.id, t: now, x: e.clientX, y: e.clientY };
+          selectedBefore.current = selectedFrameId;
           select(f.id);
           startGesture(e, { kind: "move", id: f.id, start: toPt(e.clientX, e.clientY), orig: f, moved: false });
         }}
@@ -560,13 +594,15 @@ export function SpreadCanvas() {
 
   return (
     <div className="canvas-wrap" ref={wrapRef} onWheel={onWheel}>
-      <div className="canvas-scroll">
+      <div className="canvas-scroll" ref={scrollRef}>
+        <div className="canvas-inner">
         <div
           className={`stage ${maskFrameId ? "mask-mode" : ""}`}
           ref={stageRef}
           style={{ width: W, height: H }}
           data-drop-target="canvas"
           onPointerDown={(e) => {
+            if (!e.isPrimary) return;
             if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains("paper")) {
               if (maskFrameId) enterMask(null);
               else select(null);
@@ -591,28 +627,29 @@ export function SpreadCanvas() {
           ))}
         </div>
         <PageLabels geom={geom} scale={scale} pad={pad} project={project} index={index} isCover={isCover} width={W} />
+        </div>
       </div>
-      {mask && maskPhoto && (
-        <MaskToolbar
-          frame={mask}
-          photo={maskPhoto}
-          onChange={(crop) => {
-            setDrafts((d) => ({ ...d, [mask.id]: { ...mask, crop } }));
-            scheduleCommit(mask.id, crop);
-          }}
-          onDone={() => enterMask(null)}
-        />
-      )}
-      <div className="zoom-control">
-        <button className="icon-btn" onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} aria-label="Zoom out">
-          <Icon name="zoomOut" />
-        </button>
-        <button className="btn small ghost" onClick={() => setZoom(1)}>
+      {mask &&
+        maskPhoto &&
+        toolSlot &&
+        createPortal(
+          <CropTools
+            frame={mask}
+            photo={maskPhoto}
+            onChange={(crop) => {
+              setDrafts((d) => ({ ...d, [mask.id]: { ...mask, crop } }));
+              scheduleCommit(mask.id, crop);
+            }}
+            onDone={() => enterMask(null)}
+          />,
+          toolSlot,
+        )}
+      <div className="zoom-control" role="group" aria-label="Zoom">
+        <CommandButton id="zoomOut" icon={<Icon name="zoomOut" />} />
+        <button className="btn small ghost" onClick={() => setZoom(1)} title={`Zoom to Fit (${shortcutLabel("zoomFit")})`} aria-label={`Zoom to fit; now ${Math.round(zoom * 100)}%`}>
           {Math.round(zoom * 100)}%
         </button>
-        <button className="icon-btn" onClick={() => setZoom((z) => Math.min(6, z * 1.25))} aria-label="Zoom in">
-          <Icon name="zoomIn" />
-        </button>
+        <CommandButton id="zoomIn" icon={<Icon name="zoomIn" />} />
       </div>
     </div>
   );
@@ -655,7 +692,7 @@ function MaskGhost({
   );
 }
 
-function MaskToolbar({
+function CropTools({
   frame,
   photo,
   onChange,
@@ -668,33 +705,70 @@ function MaskToolbar({
 }) {
   const c = frame.crop;
   const set = (patch: Partial<Crop>) => onChange(clampCrop(frame, { ...c, ...patch }, photo.width, photo.height));
+  const reset = () => onChange({ zoom: 1, x: 0, y: 0, rotation: 0 });
+  /** Quarter turns apart from the fine angle. */
+  const quarters = Math.round(c.rotation / 90) * 90;
+
+  const zoom = (
+    <label className="slider">
+      Zoom
+      <input type="range" min={1} max={5} step={0.01} value={Math.max(1, c.zoom)} onChange={(e) => set({ zoom: Number(e.target.value) })} />
+    </label>
+  );
+  const straighten = (
+    <label className="slider">
+      Rotate
+      <input
+        type="range"
+        min={-45}
+        max={45}
+        step={0.5}
+        value={c.rotation - quarters}
+        aria-valuetext={`${c.rotation.toFixed(1)} degrees`}
+        onChange={(e) => set({ rotation: quarters + Number(e.target.value) })}
+      />
+      <span className="mono">{c.rotation.toFixed(1)}°</span>
+    </label>
+  );
+  const turn = (id: string, by: number, icon: string, label: string): Tool => ({
+    id,
+    node: (
+      <button className="icon-btn" onClick={() => set({ rotation: c.rotation + by })} title={label} aria-label={label}>
+        <Icon name={icon} />
+      </button>
+    ),
+    menu: <MenuItem onClick={() => set({ rotation: c.rotation + by })}>{label}</MenuItem>,
+  });
+  const tools: Tool[] = [
+    { id: "zoom", node: zoom, menu: <div className="menu-custom">{zoom}</div> },
+    { id: "straighten", node: straighten, menu: <div className="menu-custom">{straighten}</div> },
+    turn("left", -90, "rotateLeft", "Rotate Left"),
+    turn("right", 90, "rotate", "Rotate Right"),
+    {
+      id: "reset",
+      node: (
+        <button className="btn small" onClick={reset}>
+          Reset
+        </button>
+      ),
+      menu: (
+        <>
+          <MenuSeparator />
+          <MenuItem onClick={reset}>Reset</MenuItem>
+        </>
+      ),
+    },
+  ];
   return (
-    <div className="mask-toolbar" onPointerDown={(e) => e.stopPropagation()}>
-      <label>
-        Zoom
-        <input type="range" min={1} max={5} step={0.01} value={Math.max(1, c.zoom)} onChange={(e) => set({ zoom: Number(e.target.value) })} />
-      </label>
-      <label>
-        Rotate
-        <input type="range" min={-45} max={45} step={0.5} value={((c.rotation + 45) % 90 + 90) % 90 - 45} onChange={(e) => {
-          const base = Math.round(c.rotation / 90) * 90;
-          set({ rotation: base + Number(e.target.value) });
-        }} />
-        <span className="mono">{c.rotation.toFixed(1)}°</span>
-      </label>
-      <button className="btn small" onClick={() => set({ rotation: c.rotation - 90 })} title="Rotate 90° left">
-        ⟲ 90°
-      </button>
-      <button className="btn small" onClick={() => set({ rotation: c.rotation + 90 })} title="Rotate 90° right">
-        ⟳ 90°
-      </button>
-      <button className="btn small" onClick={() => onChange({ zoom: 1, x: 0, y: 0, rotation: 0 })}>
-        Reset
-      </button>
-      <button className="btn small primary" onClick={onDone}>
-        Done
-      </button>
-    </div>
+    <ToolRow
+      label="Crop"
+      tools={tools}
+      trailing={
+        <button className="btn small strong" onClick={onDone}>
+          Done
+        </button>
+      }
+    />
   );
 }
 
@@ -813,15 +887,16 @@ function TextEditor({ frame, scale, onDone }: { frame: Frame; scale: number; onD
     <textarea
       ref={ref}
       className="text-editor"
+      aria-label="Text"
       value={value}
       spellCheck
       onChange={(e) => setValue(e.target.value)}
       onBlur={finish}
       onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
-        e.stopPropagation();
         if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
           e.preventDefault();
+          e.stopPropagation();
           finish();
         }
       }}
@@ -831,7 +906,8 @@ function TextEditor({ frame, scale, onDone }: { frame: Frame; scale: number; onD
         lineHeight: `${lh}px`,
         color: t.color,
         textAlign: t.align,
-        minHeight: Math.max(frame.h * scale, lh),
+        // As tall as the box, or as what has been typed so far.
+        height: Math.max(frame.h, textHeight(layout({ ...t, text: value }, frame.w), t)) * scale,
       }}
     />
   );

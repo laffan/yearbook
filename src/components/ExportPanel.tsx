@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { chooseExportFolder, exportedFileUrl, exportPdf, isTauri, revealFile, shareFiles } from "../lib/api";
+import { explain } from "../lib/errors";
 import { useLayer } from "../lib/layers";
 import { isIPad } from "../lib/platform";
 import { fmtLength, fromPt, toPt } from "../lib/geometry";
@@ -25,7 +26,8 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
   const [report, setReport] = useState<ExportReport | null>(null);
   const [running, setRunning] = useState(false);
 
-  useLayer(onClose);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayer(onClose, { ref });
 
   // The result appears below the button, past the end of a tall panel.
   const reportRef = useRef<HTMLDivElement>(null);
@@ -50,7 +52,7 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
       setReport(r);
       toast(`Exported ${r.files.length} PDF${r.files.length === 1 ? "" : "s"}`, "success");
     } catch (e) {
-      toast(`Export failed: ${(e as Error)?.message ?? e}`, "error");
+      toast(`The PDFs were not made. ${explain(e)}`, "error");
     } finally {
       setBusy(null);
       setRunning(false);
@@ -61,15 +63,16 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
   const num = (pt: number, digits = 3) => Number(fromPt(pt, units).toFixed(units === "mm" ? 1 : digits));
 
   return (
-    <div className="export-panel" role="dialog" aria-label="Output options">
+    <div className="export-panel" ref={ref} role="dialog" aria-label="Export" tabIndex={-1} data-layer>
       <header>
-        <h2>Output</h2>
+        <h2>Export</h2>
         <button className="icon-btn" onClick={onClose} aria-label="Close">
           <Icon name="x" />
         </button>
       </header>
       {isBlurbProject && (
         <Segmented
+          label="Print with"
           value={target}
           onChange={(v) => {
             setTarget(v);
@@ -77,7 +80,7 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
           }}
           options={[
             { value: "blurb", label: "Blurb" },
-            { value: "diy", label: "Print yourself" },
+            { value: "diy", label: "Print It Yourself" },
           ]}
         />
       )}
@@ -148,6 +151,7 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
           <div className="field">
             <span>Layout</span>
             <Segmented
+              label="Layout"
               value={diy.imposition}
               onChange={(v) => setDiy({ imposition: v })}
               options={[
@@ -217,7 +221,7 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
                 min={0}
                 step={units === "mm" ? 0.5 : 0.0625}
                 disabled={isBlurbProject}
-                title={isBlurbProject ? "Blurb projects use Blurb's 0.125 in bleed" : undefined}
+                title={isBlurbProject ? "Blurb books use Blurb's 0.125 in bleed" : undefined}
                 value={num(project.format.bleed, 4)}
                 onChange={(e) => apply([{ op: "setBleed", bleed: toPt(Number(e.target.value), units) }])}
               />
@@ -305,7 +309,7 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
           {isIPad && (
             <button
               className="btn block"
-              onClick={(e) => shareFiles(report.files, e.currentTarget).catch((err: Error) => toast(err.message, "error"))}
+              onClick={(e) => shareFiles(report.files, e.currentTarget).catch((err) => toast(explain(err), "error"))}
             >
               <Icon name="share" /> Share…
             </button>

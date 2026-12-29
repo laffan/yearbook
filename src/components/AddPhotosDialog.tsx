@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { pickAndImport, thumbUrl } from "../lib/api";
-import { addToProject, runImport } from "../lib/importPhotos";
+import { addToProject, photoCount, runImport } from "../lib/importPhotos";
+import { isIPad } from "../lib/platform";
 import type { Photo } from "../lib/types";
 import { useStore } from "../store";
 import { sortPhotos } from "./PhotoPanel";
@@ -20,7 +21,7 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      title="Add photos to this book"
+      title="Add Photos"
       wide
       onClose={onClose}
       footer={
@@ -32,7 +33,7 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
               if (result) await add(result.ids);
             }}
           >
-            <Icon name="folder" /> Import from disk…
+            <Icon name={isIPad ? "image" : "folder"} /> {isIPad ? "Import from Photos…" : "Import Photos…"}
           </button>
           <div className="spacer" />
           {tab === "library" && (
@@ -41,13 +42,14 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
               disabled={selected.size === 0}
               onClick={() => add([...selected])}
             >
-              Add {selected.size || ""} selected
+              {selected.size ? `Add ${photoCount(selected.size)}` : "Add"}
             </button>
           )}
         </>
       }
     >
       <Segmented
+        label="Choose from"
         value={tab}
         onChange={setTab}
         options={[
@@ -57,7 +59,7 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
       />
       {tab === "albums" ? (
         <div className="album-list">
-          {library.albums.length === 0 && <p className="hint">No albums yet. Create albums on the projects screen, or import from disk.</p>}
+          {library.albums.length === 0 && <p className="hint">No albums yet. Make one from the list of books, or import photos below.</p>}
           {library.albums.map((a) => {
             const missing = a.photoIds.filter((id) => !inProject.has(id)).length;
             return (
@@ -70,7 +72,7 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
                 <div className="album-row-meta">
                   <strong>{a.name}</strong>
                   <small>
-                    {a.photoIds.length} photos{missing < a.photoIds.length ? ` · ${a.photoIds.length - missing} already added` : ""}
+                    {photoCount(a.photoIds.length)}{missing < a.photoIds.length ? ` · ${a.photoIds.length - missing} already added` : ""}
                   </small>
                 </div>
                 <button
@@ -93,6 +95,7 @@ export function AddPhotosDialog({ onClose }: { onClose: () => void }) {
               <button
                 key={p.id}
                 className={`picker-item ${on ? "selected" : ""} ${already ? "already" : ""}`}
+                aria-pressed={on}
                 disabled={already}
                 onClick={() => {
                   const s = new Set(selected);

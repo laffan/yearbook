@@ -71,9 +71,22 @@ function subscribe(changed: () => void) {
   return () => q.removeEventListener("change", changed);
 }
 
+const currentShape = (): Shape => (window.matchMedia(NARROW).matches ? "narrow" : "wide");
+
 export function useEditorLayout() {
-  const shape: Shape = useSyncExternalStore(subscribe, () => (window.matchMedia(NARROW).matches ? "narrow" : "wide"));
-  const state = useLayoutStore();
+  const shape = useSyncExternalStore(subscribe, currentShape);
+  return layoutFor(shape, useLayoutStore());
+}
+
+/** The same, outside a component. */
+export const editorLayout = () => layoutFor(currentShape(), useLayoutStore.getState());
+
+export function onEditorLayoutChange(changed: () => void): () => void {
+  const stop = [subscribe(changed), useLayoutStore.subscribe(changed)];
+  return () => stop.forEach((fn) => fn());
+}
+
+function layoutFor(shape: Shape, state: LayoutState) {
   const columns = state.columns[shape];
   const panels = { ...state.panels[shape], ...(state.peekPhotos ? { left: true } : {}) };
   return {

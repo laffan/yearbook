@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { beginDrag, dragSurface } from "../lib/drag";
 import { pageNumber, spreadLabel } from "../lib/geometry";
 import { useLayer } from "../lib/layers";
-import { isIPad } from "../lib/platform";
+import { isIPad, windowBar } from "../lib/platform";
 import { useStore } from "../store";
 import { spreadGeometry, SpreadView } from "./SpreadView";
 import { Icon } from "./ui";
@@ -40,7 +40,8 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
     return dragSurface(el);
   }, []);
 
-  useLayer(onClose);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayer(onClose, { ref });
 
   if (!project) return null;
   const n = project.spreads.length;
@@ -96,6 +97,46 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
     }
   }
 
+  function open(id: string) {
+    setSpread(id);
+    onClose();
+  }
+
+  /** Arrow keys go from card to card, and with ⌥ (Alt) move the spread. */
+  function onKeyDown(e: React.KeyboardEvent<HTMLElement>, id: string, index: number) {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      open(id);
+      return;
+    }
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!by) return;
+    e.preventDefault();
+    if (e.altKey) {
+      const to = index + by;
+      if (index < 1 || index > n - 2 || to < 1 || to > n - 2) return;
+      const card = e.currentTarget;
+      // Moving its element in the page takes focus from it.
+      void apply([{ op: "moveSpread", spreadId: id, index: to }]).then(() => {
+        card.focus({ preventScroll: true });
+        card.scrollIntoView({ block: "nearest" });
+      });
+      return;
+    }
+    const cards = Array.from(gridRef.current?.querySelectorAll<HTMLElement>(".ov-card") ?? []);
+    cards[cards.indexOf(e.currentTarget) + by]?.focus();
+  }
+
+  const asButton = (id: string, index: number, label: string) => ({
+    role: "button",
+    tabIndex: 0,
+    "aria-label": label,
+    "aria-current": spreadId === id,
+    "aria-keyshortcuts": "Alt+ArrowLeft Alt+ArrowRight",
+    onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => onKeyDown(e, id, index),
+  });
+
   function begin(e: React.PointerEvent, what: { kind: "spread"; index: number } | { kind: "page"; page: number }) {
     e.stopPropagation();
     const follow = (x: number, y: number) => {
@@ -130,8 +171,7 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
       tap() {
         // A click opens the spread in the editor.
         const idx = what.kind === "spread" ? what.index : Math.floor(what.page / 2);
-        setSpread(project!.spreads[idx].id);
-        onClose();
+        open(project!.spreads[idx].id);
       },
       end() {
         target.current = null;
@@ -142,9 +182,9 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="overview" role="dialog" aria-label="Arrange spreads">
-      <header className="overview-head">
-        <h2>Arrange spreads</h2>
+    <div className="overview" ref={ref} role="dialog" aria-modal="true" aria-label="Arrange Spreads" tabIndex={-1} data-layer>
+      <header className="overview-head" {...windowBar}>
+        <h2>Arrange Spreads</h2>
         <span className="hint">
           {isIPad ? (
             <>
@@ -183,7 +223,11 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
       <div className="overview-scroll" ref={setScroll}>
         <div className="overview-grid" ref={gridRef}>
           {project.cover && (
-            <div className="ov-card fixed">
+            <div
+              className={`ov-card fixed ${spreadId === project.cover.id ? "current" : ""}`}
+              {...asButton(project.cover.id, -1, "Cover")}
+              onClick={() => open(project.cover!.id)}
+            >
               <div className="ov-spread">
                 <SpreadView
                   spread={project.cover}
@@ -211,6 +255,7 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
                 key={s.id}
                 data-ov-spread={i}
                 className={`ov-card ${fixed ? "fixed" : ""} ${spreadId === s.id ? "current" : ""} ${dragging && drag?.kind === "spread" ? "dragging" : ""}`}
+                {...asButton(s.id, i, `${fixed ? "Page" : "Pages"} ${spreadLabel(n, i)}`)}
                 onPointerDown={(e) => !fixed && begin(e, { kind: "spread", index: i })}
                 title={fixed ? "The first and last spreads stay in place (their single pages can still be moved)" : "Drag the edge to move this spread"}
               >
