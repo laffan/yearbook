@@ -10,6 +10,9 @@ use tauri::{Emitter, Manager};
 use yearbook_core::api::Api;
 use yearbook_core::store::Store;
 
+#[cfg(target_os = "ios")]
+mod ios;
+
 struct AppState {
     api: Arc<Api>,
 }
@@ -65,6 +68,31 @@ async fn export_pdf(
     .map_err(ApiError::from)
 }
 
+/// Points the system's window buttons take at the top left of the window
+/// (iPadOS 26 windowed apps); the toolbars start after them.
+#[tauri::command]
+async fn window_controls(window: tauri::WebviewWindow) -> f64 {
+    #[cfg(target_os = "ios")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sent = window.with_webview(move |w| {
+            let _ = tx.send(ios::window_controls_width(&w));
+        });
+        if sent.is_ok() {
+            return rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or(0.0);
+        }
+    }
+    let _ = window;
+    0.0
+}
+
+#[cfg(target_os = "ios")]
+fn hide_status_bar(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.with_webview(|w| ios::hide_status_bar(&w));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -80,9 +108,19 @@ pub fn run() {
             let store = Store::open(&dir).map_err(|e| e.message)?;
             app.asset_protocol_scope().allow_directory(&dir, true)?;
             app.manage(AppState { api: Arc::new(Api::new(store)) });
+            #[cfg(target_os = "ios")]
+            hide_status_bar(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![api, export_pdf])
+        .on_window_event(|_window, _event| {
+            // Again when the app comes to the front, in case the window was
+            // not in its scene yet at launch.
+            #[cfg(target_os = "ios")]
+            if let tauri::WindowEvent::Focused(true) = _event {
+                hide_status_bar(_window.app_handle());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![api, export_pdf, window_controls])
         .run(tauri::generate_context!())
         .expect("error while running Yearbook");
 }
