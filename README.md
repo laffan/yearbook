@@ -18,7 +18,7 @@ the app's data, so changes show up live in the editor. See
 
 * **Projects and albums.** Photos are copied into the app's library
   (thumbnails and previews are generated, EXIF orientation is applied, HEIC is
-  converted on macOS). Albums group photos; a project's photo tray can pull in
+  converted on macOS and iPadOS). Albums group photos; a project's photo tray can pull in
   whole albums or individual photos.
 * **New project dialog.** Choose Blurb (size, cover, paper; page limits shown)
   or DIY (any trim size, presets, bleed, optional wrap cover), and pre-select
@@ -126,8 +126,17 @@ npm run tauri ios init
 npm run tauri ios dev
 ```
 
-The iOS build has not been run yet; expect to adjust file import (the system
-photo picker) and signing settings.
+iPadOS settings that are not in the web UI live in `src-tauri/Info.ios.plist`
+(merged into the generated Xcode project's Info.plist) and
+`src-tauri/src/ios.rs`. The plist declares tao's scene delegate, without which
+trackpad scrolling is rotated by 90° in landscape. It is read at launch, so
+rebuild and reinstall after changing it; hot reload is not enough.
+
+To check on an iPad with a trackpad, in both landscape orientations and in
+portrait: two-finger scrolling in the photo column, the spread navigator and
+the home screen moves the way the fingers move, also after rotating and after
+relaunching; no status bar shows; and in a windowed app (iPadOS 26) the
+toolbars start to the right of the window buttons.
 
 ## Data
 
@@ -147,4 +156,7 @@ server can work at the same time.
   page holding its centre and is fitted to that page.
 * DIY signatures are saddle-nested per signature; creep compensation is not
   implemented.
-* HEIC import requires macOS (`sips`).
+* HEIC import requires macOS (`sips`) or iPadOS (ImageIO).
+* On iPadOS there is no folder import, and of several photos picked at once
+  that share a file name only one arrives (a limit of Tauri's dialog plugin;
+  the app says so when it happens).

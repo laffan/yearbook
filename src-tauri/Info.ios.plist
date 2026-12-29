@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged by the Tauri CLI into the generated iOS Info.plist. These keys
+     are read when the app launches: rebuild and reinstall after a change
+     (hot reload does not pick them up). -->
+<plist version="1.0">
+<dict>
+  <!-- Trackpad and mouse scrolling. Without a scene, tao creates the window
+       through the legacy app delegate and, in landscape, UIKit delivers
+       two-finger scrolls rotated by 90° (vertical swipes scroll sideways;
+       touch is fine). Tao's scene delegate creates the window with the
+       scene's orientation. Same fix as in laffan/snorkle (commit 8c7eb87;
+       UIApplicationSupportsIndirectInputEvents alone was not enough). -->
+  <key>UIApplicationSupportsIndirectInputEvents</key>
+  <true/>
+  <key>UIApplicationSceneManifest</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key>
+    <false/>
+    <key>UISceneConfigurations</key>
+    <dict>
+      <key>UIWindowSceneSessionRoleApplication</key>
+      <array>
+        <dict>
+          <key>UISceneConfigurationName</key>
+          <string>Default Configuration</string>
+          <key>UISceneDelegateClassName</key>
+          <string>TaoSceneDelegate</string>
+        </dict>
+      </array>
+    </dict>
+  </dict>
+  <!-- No status bar while launching; src/ios.rs keeps it hidden after. -->
+  <key>UIStatusBarHidden</key>
+  <true/>
+</dict>
+</plist>
