@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { call, importPaths, onFileDrop, pickAndImport, thumbUrl, type ImportProgress } from "../lib/api";
+import { call, confirmAction, importPaths, onFileDrop, pickAndImport, thumbUrl, type ImportProgress } from "../lib/api";
 import { photoCount, runImport } from "../lib/importPhotos";
 import { isIPad } from "../lib/platform";
 import type { ImportReport, Photo } from "../lib/types";
@@ -135,7 +135,7 @@ export function AlbumView({ albumId }: { albumId: string }) {
         <button
           className="btn danger ghost"
           onClick={async () => {
-            if (!confirm(`Delete the album “${album.name}”? The photos stay in the library.`)) return;
+            if (!(await confirmAction(`Delete the album “${album.name}”? The photos stay in the library.`, "Delete"))) return;
             await call("album.delete", { albumId });
             await refreshLibrary();
             go({ name: "home" });

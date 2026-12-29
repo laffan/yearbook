@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { call, pickAndImport, thumbUrl } from "../lib/api";
+import { call, confirmAction, pickAndImport, thumbUrl } from "../lib/api";
 import { fmtLength } from "../lib/geometry";
 import { photoCount, runImport } from "../lib/importPhotos";
 import type { Album } from "../lib/types";
@@ -96,7 +96,7 @@ export function Home() {
                     className="danger"
                     onClick={async () => {
                       setMenu(null);
-                      if (!confirm(`Delete “${p.name}”? This cannot be undone.`)) return;
+                      if (!(await confirmAction(`Delete “${p.name}”? This cannot be undone.`, "Delete"))) return;
                       await call("project.delete", { projectId: p.id });
                       await refreshProjects();
                     }}

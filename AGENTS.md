@@ -132,5 +132,8 @@ yearbook export pr_x --target diy --out ~/Desktop/book
 * Tauri shell: `src-tauri`. UI: `src/` (React + TypeScript, `npm run
   typecheck`). Geometry maths is mirrored in `src/lib/geometry.ts` and
   `crates/yearbook-core/src/placement.rs` — change both together.
+* In the UI, ask before destructive actions with `confirmAction` (never
+  `window.confirm`, which Tauri makes async and so always truthy), import
+  through `runImport`, and size bars with the `--safe-*` CSS variables.
 * Blurb dimensions live in `crates/yearbook-core/src/blurb.rs` and
   `blurb_spines.rs`; see `docs/blurb-specs.md` for where they came from.

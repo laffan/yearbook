@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { confirmAction } from "../lib/api";
 import { spreadLabel } from "../lib/geometry";
 import type { Spread } from "../lib/types";
 import { useStore } from "../store";
@@ -105,10 +106,10 @@ export function SpreadNavigator({ onOpenOverview }: { onOpenOverview: () => void
                     className="icon-btn tiny danger"
                     title="Delete spread"
                     aria-label="Delete spread"
-                    onClick={(e) => {
+                    onClick={async (e) => {
                       e.stopPropagation();
                       const hasPhotos = s.frames.some((f) => f.photoId);
-                      if (hasPhotos && !confirm("Delete this spread? Its photos go back to the photo tray.")) return;
+                      if (hasPhotos && !(await confirmAction("Delete this spread? Its photos go back to the photo tray.", "Delete"))) return;
                       void apply([{ op: "deleteSpread", spreadId: s.id }]);
                     }}
                   >

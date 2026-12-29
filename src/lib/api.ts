@@ -143,6 +143,17 @@ export async function pickAndImport(
   );
 }
 
+/**
+ * Ask before something destructive; `verb` names the button that does it.
+ * Don't call `window.confirm`: Tauri's dialog plugin replaces it with an
+ * async function, so its result is always truthy unless awaited.
+ */
+export async function confirmAction(message: string, verb: string): Promise<boolean> {
+  if (!isTauri) return window.confirm(message);
+  const { confirm } = await import("@tauri-apps/plugin-dialog");
+  return confirm(message, { title: "Yearbook", kind: "warning", okLabel: verb, cancelLabel: "Cancel" });
+}
+
 export async function chooseExportFolder(): Promise<string | null | undefined> {
   if (!isTauri) return undefined; // dev server picks its own folder
   const { open } = await import("@tauri-apps/plugin-dialog");

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { pickAndImport, thumbUrl } from "../lib/api";
+import { confirmAction, pickAndImport, thumbUrl } from "../lib/api";
 import { beginPhotoDrag, useDnd } from "../lib/dnd";
 import { addToProject, runImport } from "../lib/importPhotos";
 import { isIPad } from "../lib/platform";
@@ -240,7 +240,7 @@ export function PhotoPanel() {
             onClick={async () => {
               const id = ctx.id;
               setCtx(null);
-              if (used.has(id) && !confirm("This photo is placed in the book. Remove it from the pages too?")) return;
+              if (used.has(id) && !(await confirmAction("This photo is placed in the book. Remove it from the pages too?", "Remove"))) return;
               await apply([{ op: "removePhotos", photoIds: [id] }]);
             }}
           >
