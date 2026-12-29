@@ -11,6 +11,7 @@ import type {
   ProjectSummary,
   TemplateInfo,
 } from "./lib/types";
+import { peekPhotos } from "./lib/editorLayout";
 import type { Units } from "./lib/geometry";
 
 export type View = { name: "home" } | { name: "album"; albumId: string } | { name: "editor"; projectId: string };
@@ -45,8 +46,6 @@ interface State {
   /** Text box currently being edited in place. */
   editingTextId: string | null;
   units: Units;
-  /** Widths (px) of the photo column and the spread navigator. */
-  columns: { left: number; right: number };
   showGuides: boolean;
   toasts: Toast[];
   busy: { message: string; progress?: number } | null;
@@ -66,7 +65,6 @@ interface State {
   enterMask(frameId: string | null): void;
   setEditingText(frameId: string | null): void;
   setUnits(u: Units): void;
-  setColumns(c: { left: number; right: number }): void;
   setShowGuides(v: boolean): void;
   toast(message: string, kind?: Toast["kind"]): void;
   setBusy(b: State["busy"]): void;
@@ -100,18 +98,6 @@ function storedUnits(): Units {
   }
 }
 
-export const DEFAULT_COLUMNS = { left: 248, right: 172 };
-
-function storedColumns(): { left: number; right: number } {
-  try {
-    const v = JSON.parse(localStorage.getItem("yearbook.columns") ?? "");
-    if (typeof v?.left === "number" && typeof v?.right === "number") return v;
-  } catch {
-    /* ignore */
-  }
-  return DEFAULT_COLUMNS;
-}
-
 export const useStore = create<State>((set, get) => ({
   ready: false,
   library: { version: 1, photos: [], albums: [] },
@@ -128,7 +114,6 @@ export const useStore = create<State>((set, get) => ({
   maskFrameId: null,
   editingTextId: null,
   units: storedUnits(),
-  columns: storedColumns(),
   showGuides: true,
   toasts: [],
   busy: null,
@@ -166,6 +151,7 @@ export const useStore = create<State>((set, get) => ({
       call<ProjectInfo>("project.info", { projectId: id }),
       call<TemplateInfo[]>("templates.list", { projectId: id }),
     ]);
+    peekPhotos(project.photoIds.length === 0);
     set({
       view: { name: "editor", projectId: id },
       project,
@@ -242,14 +228,6 @@ export const useStore = create<State>((set, get) => ({
       /* ignore */
     }
     set({ units });
-  },
-  setColumns(columns) {
-    try {
-      localStorage.setItem("yearbook.columns", JSON.stringify(columns));
-    } catch {
-      /* ignore */
-    }
-    set({ columns });
   },
   setShowGuides(showGuides) {
     set({ showGuides });

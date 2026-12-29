@@ -5,7 +5,7 @@ import { photoCount, runImport } from "../lib/importPhotos";
 import type { Album } from "../lib/types";
 import { useStore } from "../store";
 import { NewProjectDialog } from "./NewProjectDialog";
-import { Icon, Modal } from "./ui";
+import { Icon, Modal, PopoverButton } from "./ui";
 
 function timeAgo(ms: number): string {
   const d = (Date.now() - ms) / 1000;
@@ -20,7 +20,6 @@ export function Home() {
     useStore();
   const [newProject, setNewProject] = useState(false);
   const [newAlbum, setNewAlbum] = useState(false);
-  const [menu, setMenu] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
 
   const productName = (id?: string | null) => blurb?.products.find((p) => p.id === id)?.name;
@@ -70,41 +69,31 @@ export function Home() {
                   {p.pageCount} pages · edited {timeAgo(p.updatedAt)}
                 </div>
               </div>
-              <button
-                className="icon-btn card-menu-btn"
-                aria-label="Project actions"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenu(menu === p.id ? null : p.id);
-                }}
-              >
-                <Icon name="more" />
-              </button>
-              {menu === p.id && (
-                <div className="menu" onClick={(e) => e.stopPropagation()}>
-                  <button onClick={() => { setRenaming({ id: p.id, name: p.name }); setMenu(null); }}>Rename</button>
-                  <button
-                    onClick={async () => {
-                      setMenu(null);
-                      await call("project.duplicate", { projectId: p.id });
-                      await refreshProjects();
-                    }}
-                  >
-                    Duplicate
-                  </button>
-                  <button
-                    className="danger"
-                    onClick={async () => {
-                      setMenu(null);
-                      if (!(await confirmAction(`Delete “${p.name}”? This cannot be undone.`, "Delete"))) return;
-                      await call("project.delete", { projectId: p.id });
-                      await refreshProjects();
-                    }}
-                  >
-                    Delete
-                  </button>
-                </div>
-              )}
+              <PopoverButton menu className="icon-btn card-menu-btn" ariaLabel={`Actions for ${p.name}`} label={<Icon name="more" />}>
+                <button role="menuitem" onClick={() => setRenaming({ id: p.id, name: p.name })}>
+                  Rename
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={async () => {
+                    await call("project.duplicate", { projectId: p.id });
+                    await refreshProjects();
+                  }}
+                >
+                  Duplicate
+                </button>
+                <button
+                  role="menuitem"
+                  className="danger"
+                  onClick={async () => {
+                    if (!(await confirmAction(`Delete “${p.name}”? This cannot be undone.`, "Delete"))) return;
+                    await call("project.delete", { projectId: p.id });
+                    await refreshProjects();
+                  }}
+                >
+                  Delete
+                </button>
+              </PopoverButton>
             </div>
           ))}
         </div>

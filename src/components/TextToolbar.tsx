@@ -1,6 +1,7 @@
 import { FAMILIES } from "../lib/fonts";
 import type { Frame, TextAlign, TextContent } from "../lib/types";
 import { useStore } from "../store";
+import { Icon } from "./ui";
 
 const ALIGNS: { value: TextAlign; label: string; icon: string }[] = [
   { value: "left", label: "Align left", icon: "M4 6h16M4 10h10M4 14h16M4 18h10" },
@@ -15,7 +16,7 @@ export function TextToolbar({ frame }: { frame: Frame }) {
   const set = (patch: Partial<TextContent>) => apply([{ op: "updateText", frameId: frame.id, ...patch }]);
   return (
     <div className="text-tools" role="toolbar" aria-label="Text">
-      <select aria-label="Font" value={t.font} onChange={(e) => set({ font: e.target.value })} style={{ maxWidth: 150 }}>
+      <select aria-label="Font" value={t.font} onChange={(e) => set({ font: e.target.value })} style={{ maxWidth: 140 }}>
         {FAMILIES.map((f) => (
           <option key={f.id} value={f.id}>
             {f.name}
@@ -61,16 +62,16 @@ export function TextToolbar({ frame }: { frame: Frame }) {
           </svg>
         </button>
       ))}
-      <select aria-label="Line spacing" value={String(t.lineHeight)} onChange={(e) => set({ lineHeight: Number(e.target.value) })}>
+      <select aria-label="Line spacing" title="Line spacing" value={String(t.lineHeight)} onChange={(e) => set({ lineHeight: Number(e.target.value) })}>
         {[0.9, 1, 1.1, 1.25, 1.5, 2].map((v) => (
           <option key={v} value={String(v)}>
-            {v}× spacing
+            {v}×
           </option>
         ))}
         {![0.9, 1, 1.1, 1.25, 1.5, 2].includes(t.lineHeight) && <option value={String(t.lineHeight)}>{t.lineHeight}×</option>}
       </select>
-      <button className="btn small" onClick={() => setEditingText(frame.id)}>
-        Edit text
+      <button className="icon-btn" onClick={() => setEditingText(frame.id)} title="Edit text (double-click)" aria-label="Edit text">
+        <Icon name="pencil" />
       </button>
     </div>
   );

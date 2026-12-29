@@ -10,6 +10,7 @@ import {
   rotatePoint,
 } from "../lib/geometry";
 import { cssFont, layout } from "../lib/fonts";
+import { isIPad } from "../lib/platform";
 import { textHeight } from "../lib/text";
 import type { Crop, Frame, Op, Photo } from "../lib/types";
 import { currentSpread, useStore } from "../store";
@@ -394,6 +395,10 @@ export function SpreadCanvas() {
   maskInfo.current = { frame: mask, photo: maskPhoto };
   scheduleCommitRef.current = scheduleCommit;
 
+  const pad = geom.bleed;
+  const W = (geom.w + 2 * pad) * scale;
+  const H = (geom.h + 2 * pad) * scale;
+
   const renderFrame = (f: Frame) => {
     if (f.text) return renderText(f);
     const selected = f.id === selectedFrameId;
@@ -449,51 +454,47 @@ export function SpreadCanvas() {
             ! {Math.round(dpi)} dpi
           </span>
         )}
-        {(selected || inMask) && (
-          <>
-            {HANDLES.map((h) => (
-              <span
-                key={h}
-                className={`handle h-${h}`}
-                onPointerDown={(e) =>
-                  startGesture(e, { kind: "resize", id: f.id, handle: h, start: toPt(e.clientX, e.clientY), orig: f, mask: inMask })
-                }
-              />
-            ))}
-            {!inMask && (
-              <span
-                className="rotate-handle"
-                title="Rotate (Shift: 15° steps)"
-                onPointerDown={(e) => startGesture(e, { kind: "rotate", id: f.id, start: toPt(e.clientX, e.clientY), orig: f })}
-              >
-                <Icon name="rotate" size={12} />
-              </span>
-            )}
-          </>
-        )}
+        {(selected || inMask) && handles(f, inMask)}
       </div>
     );
   };
 
-  const handles = (f: Frame) => (
-    <>
-      {HANDLES.map((h) => (
-        <span
-          key={h}
-          className={`handle h-${h} ${f.text && h.length === 2 ? "scale" : ""}`}
-          title={f.text && h.length === 2 ? "Drag to scale the text" : undefined}
-          onPointerDown={(e) => startGesture(e, { kind: "resize", id: f.id, handle: h, start: toPt(e.clientX, e.clientY), orig: f, mask: false })}
-        />
-      ))}
-      <span
-        className="rotate-handle"
-        title="Rotate (Shift: 15° steps)"
-        onPointerDown={(e) => startGesture(e, { kind: "rotate", id: f.id, start: toPt(e.clientX, e.clientY), orig: f })}
-      >
-        <Icon name="rotate" size={12} />
-      </span>
-    </>
-  );
+  /** Resize and rotate handles, fewer where they would cover the frame. */
+  const handles = (f: Frame, inMask = false) => {
+    const w = f.w * scale;
+    const h = f.h * scale;
+    // The mid-edge handles need room between the corners.
+    const room = isIPad ? 100 : 44;
+    // Text: the sides set the width, one corner scales the text. The height
+    // follows the lines, so the top and bottom have nothing to do.
+    const shown: Handle[] = f.text
+      ? ["w", "e", "se"]
+      : HANDLES.filter((x) => x.length === 2 || (x === "n" || x === "s" ? w : h) >= room);
+    // Rotate from below when there is no space above the frame.
+    const above = Math.max(20, (box.h - 38 - H) / 2) + (f.y + pad) * scale;
+    const below = Math.abs(f.rotation) <= 45 && above < (isIPad ? 64 : 36);
+    return (
+      <div className={`handles ${Math.min(w, h) < 60 ? "compact" : ""}`}>
+        {shown.map((x) => (
+          <span
+            key={x}
+            className={`handle h-${x} ${f.text && x === "se" ? "scale" : ""}`}
+            title={f.text && x === "se" ? "Drag to scale the text" : undefined}
+            onPointerDown={(e) => startGesture(e, { kind: "resize", id: f.id, handle: x, start: toPt(e.clientX, e.clientY), orig: f, mask: inMask })}
+          />
+        ))}
+        {!inMask && (
+          <span
+            className={`rotate-handle ${below ? "below" : ""}`}
+            title="Rotate (Shift: 15° steps)"
+            onPointerDown={(e) => startGesture(e, { kind: "rotate", id: f.id, start: toPt(e.clientX, e.clientY), orig: f })}
+          >
+            <Icon name="rotate" size={12} />
+          </span>
+        )}
+      </div>
+    );
+  };
 
   function renderText(f: Frame) {
     const t = f.text!;
@@ -556,10 +557,6 @@ export function SpreadCanvas() {
       </div>
     );
   }
-
-  const pad = geom.bleed;
-  const W = (geom.w + 2 * pad) * scale;
-  const H = (geom.h + 2 * pad) * scale;
 
   return (
     <div className="canvas-wrap" ref={wrapRef} onWheel={onWheel}>

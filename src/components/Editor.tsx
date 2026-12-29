@@ -6,7 +6,9 @@ import type { Op } from "../lib/types";
 import { layout } from "../lib/fonts";
 import { pageTrim } from "../lib/geometry";
 import { textHeight } from "../lib/text";
-import { currentSpread, DEFAULT_COLUMNS, localWrites, useStore } from "../store";
+import { useEditorLayout } from "../lib/editorLayout";
+import { anyLayerOpen } from "../lib/layers";
+import { currentSpread, localWrites, useStore } from "../store";
 import { SpreadsOverview } from "./SpreadsOverview";
 import { TextToolbar } from "./TextToolbar";
 import { ExportPanel } from "./ExportPanel";
@@ -14,20 +16,20 @@ import { PhotoPanel } from "./PhotoPanel";
 import { SpreadCanvas } from "./SpreadCanvas";
 import { SpreadNavigator } from "./SpreadNavigator";
 import { TemplatePicker } from "./TemplatePicker";
-import { Icon } from "./ui";
+import { Icon, PopoverButton } from "./ui";
 
 const SWATCHES = ["#ffffff", "#f5f1ea", "#e8e4dc", "#d9e2ec", "#1f2937", "#111111", "#7c2d12", "#14532d"];
 
 export function Editor() {
   const store = useStore();
-  const { project, info, canUndo, canRedo, undo, redo, apply, go, selectedFrameId, maskFrameId, select, enterMask, toast, columns, setColumns, setEditingText } = store;
+  const { project, info, canUndo, canRedo, undo, redo, apply, go, selectedFrameId, maskFrameId, select, enterMask, toast, setEditingText } = store;
   const spread = useStore(currentSpread);
   const [exportOpen, setExportOpen] = useState(false);
   const [layoutOpen, setLayoutOpen] = useState(false);
-  const [bgOpen, setBgOpen] = useState(false);
   const [bgSide, setBgSide] = useState<"spread" | "left" | "right">("spread");
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [name, setName] = useState(project?.name ?? "");
+  const { columns, panels, setColumn, resetColumn, togglePanel } = useEditorLayout();
   const revRef = useRef(project?.revision ?? 0);
 
   useEffect(() => setName(project?.name ?? ""), [project?.name]);
@@ -70,6 +72,7 @@ export function Editor() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
+      if (anyLayerOpen()) return; // the keys belong to the dialog or panel
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
       const s = useStore.getState();
       const mod = e.metaKey || e.ctrlKey;
@@ -160,34 +163,63 @@ export function Editor() {
   const setBg = (color: string | null) =>
     apply([{ op: "setBackground", spreadId: spread.id, color, ...(bgTarget === "spread" ? {} : { side: bgTarget }) }]);
 
-  function startResize(e: React.PointerEvent, which: "left" | "right") {
+  function startResize(e: React.PointerEvent, side: "left" | "right") {
     e.preventDefault();
-    const startX = e.clientX;
-    const start = { ...columns };
+    const { pointerId, clientX: startX } = e;
+    const start = columns[side];
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       const d = ev.clientX - startX;
-      setColumns(
-        which === "left"
-          ? { ...start, left: Math.min(520, Math.max(150, start.left + d)) }
-          : { ...start, right: Math.min(420, Math.max(110, start.right - d)) },
-      );
+      setColumn(side, side === "left" ? start + d : start - d);
     };
-    const up = () => {
+    const end = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
       document.body.classList.remove("col-resizing");
     };
     document.body.classList.add("col-resizing");
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   }
+
+  const splitter = (side: "left" | "right", label: string) =>
+    panels[side] && (
+      <div
+        className={`col-splitter ${side}`}
+        style={{ [side]: columns[side] }}
+        onPointerDown={(e) => startResize(e, side)}
+        onDoubleClick={() => resetColumn(side)}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={label}
+        title="Drag to resize (double-click to reset)"
+      />
+    );
+
+  const panelToggle = (side: "left" | "right", label: string) => (
+    <button
+      className={panels[side] ? "icon-btn on" : "btn small"}
+      aria-pressed={panels[side]}
+      aria-label={`${panels[side] ? "Hide" : "Show"} ${label.toLowerCase()}`}
+      title={`${panels[side] ? "Hide" : "Show"} ${label.toLowerCase()}`}
+      onClick={() => togglePanel(side)}
+    >
+      {side === "left" && <Icon name="panelLeft" />}
+      {!panels[side] && <span className="label">{label}</span>}
+      {side === "right" && <Icon name="panelRight" />}
+    </button>
+  );
 
   return (
     <div className="editor">
       <header className="topbar">
-        <button className="btn ghost" onClick={() => go({ name: "home" })} title="Back to projects">
-          <Icon name="back" /> Projects
+        <button className="btn ghost" onClick={() => go({ name: "home" })} title="Back to projects" aria-label="Back to projects">
+          <Icon name="back" /> <span className="label">Projects</span>
         </button>
+        {panelToggle("left", "Photos")}
         <input
           className="title-input"
           value={name}
@@ -210,72 +242,60 @@ export function Editor() {
             {info.issues.length} issue{info.issues.length > 1 ? "s" : ""}
           </span>
         )}
-        <span className="muted small">{info?.pageCount ?? 0} pages</span>
-        <button className={`btn primary ${exportOpen ? "pressed" : ""}`} onClick={() => setExportOpen(!exportOpen)}>
-          <Icon name="download" /> Output
+        <span className="muted small page-count">{info?.pageCount ?? 0} pages</span>
+        <button className={`btn primary output ${exportOpen ? "pressed" : ""}`} aria-label="Output" onClick={() => setExportOpen(!exportOpen)}>
+          <Icon name="download" /> <span className="label">Output</span>
         </button>
+        {panelToggle("right", "Spreads")}
       </header>
 
-      <div className="editor-body" style={{ gridTemplateColumns: `${columns.left}px 1fr ${columns.right}px` }}>
-        <div
-          className="col-splitter"
-          style={{ left: columns.left - 4 }}
-          onPointerDown={(e) => startResize(e, "left")}
-          onDoubleClick={() => setColumns({ ...columns, left: DEFAULT_COLUMNS.left })}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize photo column"
-          title="Drag to resize (double-click to reset)"
-        />
-        <div
-          className="col-splitter"
-          style={{ right: columns.right - 4 }}
-          onPointerDown={(e) => startResize(e, "right")}
-          onDoubleClick={() => setColumns({ ...columns, right: DEFAULT_COLUMNS.right })}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize spread navigator"
-          title="Drag to resize (double-click to reset)"
-        />
-        <PhotoPanel />
+      <div
+        className="editor-body"
+        style={{
+          gridTemplateColumns: [panels.left && `${columns.left}px`, "minmax(0, 1fr)", panels.right && `${columns.right}px`].filter(Boolean).join(" "),
+        }}
+      >
+        {splitter("left", "Resize photo column")}
+        {splitter("right", "Resize spread navigator")}
+        <PhotoPanel hidden={!panels.left} />
         <main className="workspace">
           <div className="canvas-toolbar">
             <strong className="pages-label">{pagesLabel}</strong>
             <button className="btn small" onClick={() => setLayoutOpen(true)}>
               <Icon name="layout" size={16} /> Layout
             </button>
-            <div className="popover-wrap">
-              <button className="btn small" onClick={() => setBgOpen(!bgOpen)}>
-                <Icon name="palette" size={16} /> Background
-              </button>
-              {bgOpen && (
-                <div className="popover bg-popover" onMouseLeave={() => setBgOpen(false)}>
-                  {bothPages && (
-                    <div className="bg-target" role="radiogroup" aria-label="Apply background to">
-                      {(["spread", "left", "right"] as const).map((v) => (
-                        <button key={v} role="radio" aria-checked={bgSide === v} className={bgSide === v ? "on" : ""} onClick={() => setBgSide(v)}>
-                          {v === "spread" ? "Spread" : v === "left" ? "Left page" : "Right page"}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <div className="swatches">
-                    {SWATCHES.map((c) => (
-                      <button
-                        key={c}
-                        className={`swatch ${currentBg === c ? "on" : ""}`}
-                        style={{ background: c }}
-                        aria-label={`Background ${c}`}
-                        onClick={() => setBg(c === "#ffffff" && bgTarget === "spread" ? null : c)}
-                      />
-                    ))}
-                    <label className="swatch custom" title="Custom colour">
-                      <input type="color" value={currentBg} onChange={(e) => setBg(e.target.value)} />
-                    </label>
-                  </div>
+            <PopoverButton
+              popoverClass="bg-popover"
+              label={
+                <>
+                  <Icon name="palette" size={16} /> Background
+                </>
+              }
+            >
+              {bothPages && (
+                <div className="bg-target" role="radiogroup" aria-label="Apply background to">
+                  {(["spread", "left", "right"] as const).map((v) => (
+                    <button key={v} role="radio" aria-checked={bgSide === v} className={bgSide === v ? "on" : ""} onClick={() => setBgSide(v)}>
+                      {v === "spread" ? "Spread" : v === "left" ? "Left page" : "Right page"}
+                    </button>
+                  ))}
                 </div>
               )}
-            </div>
+              <div className="swatches">
+                {SWATCHES.map((c) => (
+                  <button
+                    key={c}
+                    className={`swatch ${currentBg === c ? "on" : ""}`}
+                    style={{ background: c }}
+                    aria-label={`Background ${c}`}
+                    onClick={() => setBg(c === "#ffffff" && bgTarget === "spread" ? null : c)}
+                  />
+                ))}
+                <label className="swatch custom" title="Custom colour">
+                  <input type="color" aria-label="Custom colour" value={currentBg} onChange={(e) => setBg(e.target.value)} />
+                </label>
+              </div>
+            </PopoverButton>
             <button className="btn small" onClick={addText} title="Add a text box">
               <span className="text-icon">T</span> Text
             </button>
@@ -333,7 +353,7 @@ export function Editor() {
           </div>
           <SpreadCanvas />
         </main>
-        <SpreadNavigator onOpenOverview={() => setOverviewOpen(true)} />
+        <SpreadNavigator hidden={!panels.right} onOpenOverview={() => setOverviewOpen(true)} />
       </div>
       {overviewOpen && <SpreadsOverview onClose={() => setOverviewOpen(false)} />}
 

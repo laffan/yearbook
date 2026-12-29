@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { beginDrag, dragSurface } from "../lib/drag";
 import { pageNumber, spreadLabel } from "../lib/geometry";
+import { useLayer } from "../lib/layers";
+import { isIPad } from "../lib/platform";
 import { useStore } from "../store";
 import { spreadGeometry, SpreadView } from "./SpreadView";
 import { Icon } from "./ui";
 
 type Drag =
-  | { kind: "spread"; index: number; x: number; y: number; moved: boolean }
-  | { kind: "page"; page: number; x: number; y: number; moved: boolean };
+  | { kind: "spread"; index: number; x: number; y: number }
+  | { kind: "page"; page: number; x: number; y: number };
 
 interface Indicator {
   left: number;
@@ -32,12 +35,12 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
   const target = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+  const setScroll = useCallback((el: HTMLDivElement | null) => {
+    scrollRef.current = el;
+    return dragSurface(el);
+  }, []);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useLayer(onClose);
 
   if (!project) return null;
   const n = project.spreads.length;
@@ -93,52 +96,49 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
     }
   }
 
-  function begin(e: React.PointerEvent, d: Drag) {
-    if (e.button !== 0) return;
+  function begin(e: React.PointerEvent, what: { kind: "spread"; index: number } | { kind: "page"; page: number }) {
     e.stopPropagation();
-    e.preventDefault();
-    let current = d;
-    const sx = e.clientX;
-    const sy = e.clientY;
-    const move = (ev: PointerEvent) => {
-      if (!current.moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
-      current = { ...current, moved: true, x: ev.clientX, y: ev.clientY };
-      setDrag(current);
-      updateTarget(current, ev.clientX, ev.clientY);
-      const sc = scrollRef.current;
-      if (sc) {
-        const r = sc.getBoundingClientRect();
-        if (ev.clientY < r.top + 60) sc.scrollBy(0, -14);
-        else if (ev.clientY > r.bottom - 60) sc.scrollBy(0, 14);
-      }
+    const follow = (x: number, y: number) => {
+      const d: Drag = { ...what, x, y };
+      setDrag(d);
+      updateTarget(d, x, y);
     };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      const before = target.current;
-      target.current = null;
-      setDrag(null);
-      setIndicator(null);
-      if (!current.moved) {
+    target.current = null;
+    beginDrag(e, {
+      start: (x, y) => setDrag({ ...what, x, y }),
+      move(x, y) {
+        follow(x, y);
+        const sc = scrollRef.current;
+        if (!sc) return;
+        const r = sc.getBoundingClientRect();
+        if (y < r.top + 60) sc.scrollBy(0, -14);
+        else if (y > r.bottom - 60) sc.scrollBy(0, 14);
+      },
+      drop() {
+        const before = target.current;
+        if (before === null) return;
+        if (what.kind === "spread") {
+          const from = what.index;
+          const to = before > from ? before - 1 : before;
+          if (to !== from) void apply([{ op: "moveSpread", spreadId: project!.spreads[from].id, index: to }]);
+        } else {
+          const from = what.page;
+          const to = Math.min(pageCount, Math.max(1, before > from ? before - 1 : before));
+          if (to !== from) void apply([{ op: "movePage", from, to }]);
+        }
+      },
+      tap() {
         // A click opens the spread in the editor.
-        const idx = current.kind === "spread" ? current.index : Math.floor(current.page / 2);
+        const idx = what.kind === "spread" ? what.index : Math.floor(what.page / 2);
         setSpread(project!.spreads[idx].id);
         onClose();
-        return;
-      }
-      if (before === null) return;
-      if (current.kind === "spread") {
-        const from = current.index;
-        const to = before > from ? before - 1 : before;
-        if (to !== from) void apply([{ op: "moveSpread", spreadId: project!.spreads[from].id, index: to }]);
-      } else {
-        const from = current.page;
-        const to = Math.min(pageCount, Math.max(1, before > from ? before - 1 : before));
-        if (to !== from) void apply([{ op: "movePage", from, to }]);
-      }
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+      },
+      end() {
+        target.current = null;
+        setDrag(null);
+        setIndicator(null);
+      },
+    });
   }
 
   return (
@@ -146,7 +146,15 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
       <header className="overview-head">
         <h2>Arrange spreads</h2>
         <span className="hint">
-          Drag a spread by its <strong>edge</strong> to move it · drag a <strong>page</strong> to move just that page · click to open
+          {isIPad ? (
+            <>
+              Touch and hold a spread's <strong>edge</strong> to move it, or a <strong>page</strong> to move just that page · tap to open
+            </>
+          ) : (
+            <>
+              Drag a spread by its <strong>edge</strong> to move it · drag a <strong>page</strong> to move just that page · click to open
+            </>
+          )}
         </span>
         <div className="spacer" />
         <label className="overview-size">
@@ -172,7 +180,7 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
           Done
         </button>
       </header>
-      <div className="overview-scroll" ref={scrollRef}>
+      <div className="overview-scroll" ref={setScroll}>
         <div className="overview-grid" ref={gridRef}>
           {project.cover && (
             <div className="ov-card fixed">
@@ -197,13 +205,13 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
               .map((side) => ({ side, number: pageNumber(n, i, side) }))
               .filter((p) => p.number !== null);
             const dragging =
-              drag?.moved && ((drag.kind === "spread" && drag.index === i) || (drag.kind === "page" && pages.some((p) => p.number === drag.page)));
+              drag && ((drag.kind === "spread" && drag.index === i) || (drag.kind === "page" && pages.some((p) => p.number === drag.page)));
             return (
               <div
                 key={s.id}
                 data-ov-spread={i}
                 className={`ov-card ${fixed ? "fixed" : ""} ${spreadId === s.id ? "current" : ""} ${dragging && drag?.kind === "spread" ? "dragging" : ""}`}
-                onPointerDown={(e) => !fixed && begin(e, { kind: "spread", index: i, x: e.clientX, y: e.clientY, moved: false })}
+                onPointerDown={(e) => !fixed && begin(e, { kind: "spread", index: i })}
                 title={fixed ? "The first and last spreads stay in place (their single pages can still be moved)" : "Drag the edge to move this spread"}
               >
                 <div className="ov-spread">
@@ -212,14 +220,14 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
                     <div
                       key={p.side}
                       data-ov-page={p.number}
-                      className={`ov-page ${drag?.kind === "page" && drag.page === p.number && drag.moved ? "dragging" : ""}`}
+                      className={`ov-page ${drag?.kind === "page" && drag.page === p.number ? "dragging" : ""}`}
                       style={{
                         left: pad + (p.side === "left" ? 0 : project.format.width * scale),
                         top: pad,
                         width: project.format.width * scale,
                         height: project.format.height * scale,
                       }}
-                      onPointerDown={(e) => begin(e, { kind: "page", page: p.number!, x: e.clientX, y: e.clientY, moved: false })}
+                      onPointerDown={(e) => begin(e, { kind: "page", page: p.number! })}
                       title={`Drag to move page ${p.number}`}
                     >
                       <span className="ov-page-num">{p.number}</span>
@@ -233,7 +241,7 @@ export function SpreadsOverview({ onClose }: { onClose: () => void }) {
           {indicator && <div className="ov-indicator" style={{ left: indicator.left, top: indicator.top, height: indicator.height }} />}
         </div>
       </div>
-      {drag?.moved && (
+      {drag && (
         <div className="ov-ghost" style={{ left: drag.x, top: drag.y }}>
           {drag.kind === "spread" ? `Pages ${spreadLabel(n, drag.index)}` : `Page ${drag.page}`}
         </div>

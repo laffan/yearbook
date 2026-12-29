@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { useLayer } from "../lib/layers";
 
 const paths: Record<string, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -66,6 +67,20 @@ const paths: Record<string, ReactNode> = {
       <circle cx="12" cy="12" r="3" />
     </>
   ),
+  panelLeft: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </>
+  ),
+  panelRight: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M15 4v16" />
+    </>
+  ),
+  pencil: <path d="M4 20l1-4L16 5l3 3L8 19zM13.5 7.5l3 3" />,
+  share: <path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2" />,
   sparkle: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />,
   zoomIn: <path d="M11 4a7 7 0 100 14 7 7 0 000-14zM21 21l-5-5M11 8v6M8 11h6" />,
   zoomOut: <path d="M11 4a7 7 0 100 14 7 7 0 000-14zM21 21l-5-5M8 11h6" />,
@@ -110,13 +125,7 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useLayer(onClose);
   return (
     <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-label={title}>
@@ -129,6 +138,98 @@ export function Modal({
         <div className="modal-body">{children}</div>
         {footer && <footer>{footer}</footer>}
       </div>
+    </div>
+  );
+}
+
+/**
+ * A menu or small panel next to what opened it. Closes on Escape and on a
+ * click or tap anywhere else, which does nothing more than close it.
+ */
+export function Popover({
+  onClose,
+  menu,
+  className = "",
+  style,
+  children,
+}: {
+  onClose: () => void;
+  /** A list of commands: also closes when one is chosen. */
+  menu?: boolean;
+  className?: string;
+  style?: React.CSSProperties;
+  children: ReactNode;
+}) {
+  useLayer(onClose);
+  return (
+    <>
+      <div
+        className="popover-backdrop"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
+      <div
+        className={`${menu ? "menu" : "popover"} ${className}`}
+        role={menu ? "menu" : "dialog"}
+        style={style}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (menu && (e.target as HTMLElement).closest("button")) onClose();
+        }}
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
+/** A button that opens a `Popover` below itself. */
+export function PopoverButton({
+  label,
+  title,
+  className = "btn small",
+  ariaLabel,
+  menu,
+  popoverClass,
+  children,
+}: {
+  label: ReactNode;
+  title?: string;
+  className?: string;
+  ariaLabel?: string;
+  menu?: boolean;
+  popoverClass?: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="popover-wrap">
+      <button
+        className={className}
+        title={title}
+        aria-label={ariaLabel}
+        aria-haspopup={menu ? "menu" : "dialog"}
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(!open);
+        }}
+      >
+        {label}
+      </button>
+      {open && (
+        <Popover menu={menu} className={popoverClass} onClose={() => setOpen(false)}>
+          {children}
+        </Popover>
+      )}
     </div>
   );
 }

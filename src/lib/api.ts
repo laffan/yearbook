@@ -2,9 +2,10 @@
 // in a plain browser we talk to `yearbook serve` over HTTP (see vite.config.ts).
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { isIPad, isTauri } from "./runtime";
 import type { ExportReport, ImportReport } from "./types";
 
-export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+export { isTauri };
 
 export class ApiError extends Error {
   code: string;
@@ -154,8 +155,13 @@ export async function confirmAction(message: string, verb: string): Promise<bool
   return confirm(message, { title: "Yearbook", kind: "warning", okLabel: verb, cancelLabel: "Cancel" });
 }
 
+/**
+ * Folder for the PDFs, or null if cancelled. Undefined where there is none to
+ * choose: the dev server has its own, and on iPad they go to Yearbook's folder
+ * in the Files app.
+ */
 export async function chooseExportFolder(): Promise<string | null | undefined> {
-  if (!isTauri) return undefined; // dev server picks its own folder
+  if (!isTauri || isIPad) return undefined;
   const { open } = await import("@tauri-apps/plugin-dialog");
   const dir = await open({ directory: true, title: "Choose where to save the PDFs" });
   return typeof dir === "string" ? dir : null;
@@ -190,6 +196,16 @@ export async function revealFile(path: string): Promise<void> {
   if (isTauri) {
     const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
     await revealItemInDir(path);
+  }
+}
+
+/** iPad only: open the share sheet, pointing at `from`. */
+export async function shareFiles(paths: string[], from: Element): Promise<void> {
+  const { x, y, width, height } = from.getBoundingClientRect();
+  try {
+    await invoke("share_files", { paths, anchor: { x, y, width, height } });
+  } catch (e) {
+    throw new ApiError("share", (e as { message?: string }).message ?? String(e));
   }
 }
 

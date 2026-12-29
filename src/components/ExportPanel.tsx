@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { chooseExportFolder, exportedFileUrl, exportPdf, isTauri, revealFile } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { chooseExportFolder, exportedFileUrl, exportPdf, isTauri, revealFile, shareFiles } from "../lib/api";
+import { useLayer } from "../lib/layers";
+import { isIPad } from "../lib/platform";
 import { fmtLength, fromPt, toPt } from "../lib/geometry";
 import type { CoverKind, DiySettings, ExportReport } from "../lib/types";
 import { useStore } from "../store";
@@ -23,11 +25,11 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
   const [report, setReport] = useState<ExportReport | null>(null);
   const [running, setRunning] = useState(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useLayer(onClose);
+
+  // The result appears below the button, past the end of a tall panel.
+  const reportRef = useRef<HTMLDivElement>(null);
+  useEffect(() => reportRef.current?.scrollIntoView({ block: "nearest" }), [report]);
 
   if (!project || !info) return null;
   const diy = project.export.diy;
@@ -38,17 +40,17 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
 
   async function run() {
     if (!project) return;
-    const outDir = await chooseExportFolder();
-    if (outDir === null) return; // cancelled
     setRunning(true);
-    setReport(null);
-    setBusy({ message: "Preparing PDF…", progress: 0 });
     try {
+      const outDir = await chooseExportFolder();
+      if (outDir === null) return; // cancelled
+      setReport(null);
+      setBusy({ message: "Preparing PDF…", progress: 0 });
       const r = await exportPdf(project.id, target, outDir, (f, m) => setBusy({ message: m, progress: f }));
       setReport(r);
       toast(`Exported ${r.files.length} PDF${r.files.length === 1 ? "" : "s"}`, "success");
     } catch (e) {
-      toast((e as Error).message, "error");
+      toast(`Export failed: ${(e as Error)?.message ?? e}`, "error");
     } finally {
       setBusy(null);
       setRunning(false);
@@ -277,15 +279,17 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
       </div>
 
       {report && (
-        <div className="report">
-          <strong>Saved</strong>
+        <div className="report" ref={reportRef}>
+          <strong>{isIPad ? `Saved in Files › On My iPad › Yearbook › ${report.files[0]?.split("/").at(-2)}` : "Saved"}</strong>
           <ul>
             {report.files.map((f) => {
               const url = exportedFileUrl(f);
               const name = f.split("/").pop();
               return (
                 <li key={f}>
-                  {url ? (
+                  {isIPad ? (
+                    name
+                  ) : url ? (
                     <a href={url} target="_blank" rel="noreferrer">
                       {name}
                     </a>
@@ -298,6 +302,14 @@ export function ExportPanel({ onClose }: { onClose: () => void }) {
               );
             })}
           </ul>
+          {isIPad && (
+            <button
+              className="btn block"
+              onClick={(e) => shareFiles(report.files, e.currentTarget).catch((err: Error) => toast(err.message, "error"))}
+            >
+              <Icon name="share" /> Share…
+            </button>
+          )}
           {report.warnings.length > 0 && (
             <>
               <strong>Check</strong>

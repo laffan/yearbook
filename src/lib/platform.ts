@@ -2,10 +2,9 @@
 // over the web view, so the toolbars need to know how much room they take.
 
 import { invoke } from "@tauri-apps/api/core";
-import { isTauri } from "./api";
+import { isIPad } from "./runtime";
 
-/** iPadOS (its web view reports a Mac user agent, but a Mac has no touch points). */
-export const isIPad = isTauri && navigator.maxTouchPoints > 0 && /iPad|iPhone|Macintosh/.test(navigator.userAgent);
+export { isIPad };
 
 /** Keep `--window-controls` (px) up to date; the toolbars pad by it. */
 export function trackWindowControls(): () => void {

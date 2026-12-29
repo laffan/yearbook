@@ -1,12 +1,15 @@
 import { useMemo, useState } from "react";
 import { confirmAction, pickAndImport, thumbUrl } from "../lib/api";
 import { beginPhotoDrag, useDnd } from "../lib/dnd";
+import { dragSurface, isDragging } from "../lib/drag";
+import { useEditorLayout } from "../lib/editorLayout";
 import { addToProject, runImport } from "../lib/importPhotos";
+import { useLayer } from "../lib/layers";
 import { isIPad } from "../lib/platform";
 import type { Photo } from "../lib/types";
 import { useStore, usedCounts } from "../store";
 import { AddPhotosDialog } from "./AddPhotosDialog";
-import { Icon } from "./ui";
+import { Icon, Popover, PopoverButton } from "./ui";
 
 export type SortKey = "filename" | "created" | "modified" | "taken" | "imported";
 
@@ -122,14 +125,17 @@ function readSort(): { key: SortKey; desc: boolean } {
   return { key: "filename", desc: false };
 }
 
-export function PhotoPanel() {
+export function PhotoPanel({ hidden }: { hidden: boolean }) {
   const { project, photos, apply } = useStore();
   const dragging = useDnd((s) => s.drag?.photoId);
   const [sort, setSortState] = useState(readSort);
   const [filter, setFilter] = useState<"all" | "unused" | "used">("all");
-  const [menu, setMenu] = useState(false);
   const [addDialog, setAddDialog] = useState(false);
   const [ctx, setCtx] = useState<{ id: string; x: number; y: number } | null>(null);
+  /** Photos ticked in Select mode; null outside it. */
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const { columns } = useEditorLayout();
+  useLayer(() => setSelected(null), !!selected && !hidden);
 
   const setSort = (v: { key: SortKey; desc: boolean }) => {
     setSortState(v);
@@ -151,38 +157,77 @@ export function PhotoPanel() {
   const unusedCount = project.photoIds.filter((id) => !used.has(id)).length;
 
   async function importFromDisk(folder: boolean) {
-    setMenu(false);
     const result = await runImport((onProgress) => pickAndImport(null, { folder, onProgress }));
     if (result) await addToProject(result.ids);
   }
 
+  // Only what is visible counts: a filter must not hide what gets removed.
+  const chosen = selected ? list.filter((p) => selected.has(p.id)).map((p) => p.id) : [];
+  const toggle = (id: string) => {
+    const s = new Set(selected);
+    if (!s.delete(id)) s.add(id);
+    setSelected(s);
+  };
+
+  async function removePhotos(ids: string[]) {
+    const placed = ids.filter((id) => used.has(id)).length;
+    const question =
+      ids.length === 1
+        ? "This photo is placed in the book. Remove it from the pages too?"
+        : `${placed} of these ${ids.length} photos ${placed === 1 ? "is" : "are"} placed in the book. Remove ${placed === 1 ? "it" : "them"} from the pages too?`;
+    if (placed && !(await confirmAction(question, "Remove"))) return;
+    if (await apply([{ op: "removePhotos", photoIds: ids }])) setSelected(null);
+  }
+
   return (
-    <aside className="photo-panel" onClick={() => setCtx(null)}>
+    <aside className="photo-panel" hidden={hidden}>
       <div className="panel-head">
-        <div className="panel-title">
-          Photos <span className="count">{project.photoIds.length}</span>
-        </div>
-        <div className="add-wrap">
-          <button className="btn small primary" onClick={() => setMenu(!menu)} aria-haspopup="menu">
-            <Icon name="plus" size={16} /> Add
-          </button>
-          {menu && (
-            <div className="menu" role="menu" onMouseLeave={() => setMenu(false)}>
-              <button role="menuitem" onClick={() => { setMenu(false); setAddDialog(true); }}>
-                From albums & library…
-              </button>
-              <button role="menuitem" onClick={() => importFromDisk(false)}>
-                Import files…
-              </button>
-              {/* iPadOS has no folder picker in Tauri's dialog plugin. */}
-              {!isIPad && (
-                <button role="menuitem" onClick={() => importFromDisk(true)}>
-                  Import a folder…
+        {selected ? (
+          <>
+            <div className="panel-title" aria-live="polite">
+              {chosen.length ? `${chosen.length} selected` : "Select photos"}
+            </div>
+            <button className="btn small" onClick={() => setSelected(null)}>
+              Done
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="panel-title">
+              Photos <span className="count">{project.photoIds.length}</span>
+            </div>
+            <div className="row tight">
+              {project.photoIds.length > 0 && (
+                <button className="btn small" onClick={() => setSelected(new Set())} title="Select photos to remove">
+                  Select
                 </button>
               )}
+              <PopoverButton
+                menu
+                className="btn small primary"
+                ariaLabel="Add photos"
+                label={
+                  <>
+                    <Icon name="plus" size={16} /> {columns.left >= 240 && "Add"}
+                  </>
+                }
+              >
+                <button role="menuitem" onClick={() => setAddDialog(true)}>
+                  From albums & library…
+                </button>
+                <button role="menuitem" onClick={() => importFromDisk(false)}>
+                  Import files…
+                </button>
+                {/* iPadOS has no folder picker in Tauri's dialog plugin. */}
+                {!isIPad && (
+                  <button role="menuitem" onClick={() => importFromDisk(true)}>
+                    Import a folder…
+                  </button>
+                )}
+              </PopoverButton>
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
       <div className="panel-controls">
         <SortControl value={sort} onChange={setSort} />
@@ -203,7 +248,7 @@ export function PhotoPanel() {
           </button>
         </div>
       ) : (
-        <div className="photo-grid">
+        <div className="photo-grid" ref={dragSurface}>
           {withDateHeaders(list, sort.key).map((item) => {
             if (item.kind !== "photo") {
               return (
@@ -217,36 +262,59 @@ export function PhotoPanel() {
             return (
               <div
                 key={p.id}
-                className={`photo-thumb ${n ? "used" : ""} ${dragging === p.id ? "dragging" : ""}`}
+                className={`photo-thumb ${n ? "used" : ""} ${dragging === p.id ? "dragging" : ""} ${selected?.has(p.id) ? "selected" : ""}`}
                 title={`${p.filename}${n ? ` — placed ${n}×` : ""}`}
-                onPointerDown={(e) => beginPhotoDrag(e, p.id)}
+                {...(selected
+                  ? {
+                      role: "checkbox",
+                      "aria-checked": selected.has(p.id),
+                      "aria-label": p.filename,
+                      tabIndex: 0,
+                      onClick: () => toggle(p.id),
+                      onKeyDown: (e: React.KeyboardEvent) => {
+                        if (e.key !== " " && e.key !== "Enter") return;
+                        e.preventDefault();
+                        toggle(p.id);
+                      },
+                    }
+                  : { onPointerDown: (e: React.PointerEvent) => beginPhotoDrag(e, p.id) })}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  setCtx({ id: p.id, x: e.clientX, y: e.clientY });
+                  if (!isDragging() && !selected) setCtx({ id: p.id, x: e.clientX, y: e.clientY });
                 }}
                 data-photo-id={p.id}
               >
                 <img src={thumbUrl(p.id)} alt={p.filename} loading="lazy" draggable={false} />
                 {n > 0 && <span className="used-badge">{n > 1 ? `${n}×` : <Icon name="check" size={12} />}</span>}
+                {selected && <span className="select-mark">{selected.has(p.id) && <Icon name="check" size={14} />}</span>}
                 <span className="photo-name">{p.filename}</span>
               </div>
             );
           })}
         </div>
       )}
-      {ctx && (
-        <div className="menu floating" style={{ left: ctx.x, top: ctx.y }}>
-          <button
-            onClick={async () => {
-              const id = ctx.id;
-              setCtx(null);
-              if (used.has(id) && !(await confirmAction("This photo is placed in the book. Remove it from the pages too?", "Remove"))) return;
-              await apply([{ op: "removePhotos", photoIds: [id] }]);
-            }}
-          >
-            Remove from project
+      {selected && (
+        <div className="panel-foot">
+          <button className="btn small ghost" onClick={() => setSelected(new Set(chosen.length === list.length ? [] : list.map((p) => p.id)))}>
+            {chosen.length === list.length && list.length > 0 ? "Select none" : "Select all"}
+          </button>
+          <div className="spacer" />
+          <button className="btn small danger" disabled={chosen.length === 0} onClick={() => removePhotos(chosen)} title="Remove from this project">
+            <Icon name="trash" size={16} /> Remove
           </button>
         </div>
+      )}
+      {ctx && (
+        <Popover
+          menu
+          className="floating"
+          style={{ left: Math.min(ctx.x, window.innerWidth - 210), top: Math.min(ctx.y, window.innerHeight - 60) }}
+          onClose={() => setCtx(null)}
+        >
+          <button role="menuitem" onClick={() => removePhotos([ctx.id])}>
+            Remove from project
+          </button>
+        </Popover>
       )}
       {addDialog && <AddPhotosDialog onClose={() => setAddDialog(false)} />}
     </aside>
