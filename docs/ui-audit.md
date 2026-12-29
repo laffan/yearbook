@@ -1,26 +1,35 @@
 # macOS and iPadOS interface audit
 
-Items 1–10 are done; 11–20 are proposals. The findings below describe the app
-as it was before any of them, and items are numbered so they can be picked
-individually.
+All 20 items are done. The findings below describe the app as it was before any
+of them, and use the names it had then.
 
-## Status of 1–10
+## Status
 
 Checked in the same simulated setup as the findings, not on a real iPad or Mac.
+For 11–20 the desktop app itself was also run on Linux, in the same browser
+engine as on a Mac or iPad (WebKit): the menus, shortcuts, window title and text
+editing work there.
 
 | Item | What was done |
 | --- | --- |
 | 1 | On iPad, PDFs go to Files › On My iPad › Yearbook › *book name*, with a Share button. Any failure is shown. The native part compiles for iOS but has not been run. |
 | 2–4 | One list of open layers (`src/lib/layers.ts`): editor shortcuts are off while anything is open, Escape closes the top layer, and a tap outside closes menus and popovers. Background stays open after picking a colour, so several can be tried. |
 | 5 | A swipe scrolls; touch and hold picks up a spread or page. The spread strip uses the same code, which also fixed a fault the audit missed: after scrolling the strip by touch, the next tap could move a spread without any sign of it. |
-| 6 | Select mode in the photo tray, for removing photos. Dragging or placing several at once is still item 12. |
+| 6 | Select mode in the photo tray, for removing photos. Item 12 extends it. |
 | 7 | iPad only: buttons and fields are 44 high, and smaller-looking controls have a larger touch area. Exceptions: controls in the text toolbar are 36 wide, chips have a 42 high touch area, and where two frame handles are close together each gets at least 33. |
 | 8 | Text boxes have side handles and one corner, all outside the box. The proposal said the corners do little, which was wrong: they scale the text, so one stays. Small photos have corner handles only. |
 | 9 | Both side panels can be hidden from the top bar, remembered separately for wide and narrow windows. In portrait the photo tray starts closed, except for a book with no photos yet. The page area went from 352 to 670 of 820 pt. |
 | 10 | Text colours meet 4.5:1 in light and dark, and no interface text is below 11 px. |
-
-Line spacing, Edit text and Add spread have shorter labels, so the text toolbar
-now fits one row in landscape. It still wraps in portrait (item 13).
+| 11 | Cards, spreads and frames can be reached and used from the keyboard, and have names for VoiceOver. Dialogs keep Tab inside and give focus back when they close. Menus and segmented controls take the arrow keys. Reduce Motion and Increase Contrast are followed. VoiceOver itself has not been tried. |
+| 12 | The ticked photos can be dragged, placed or removed together. They fill empty frames, then blank pages get a layout with as many frames; what doesn't fit stays ticked. ⌘-click and Shift-click also select on a Mac. |
+| 13 | One row of a fixed height, whose tools follow the selection, with a More menu. Layout and Background therefore show only when nothing is selected; Layout is also in the Spread menu, and a tap beside the page deselects. The hint shows once. |
+| 14 | One blue button per screen: Export, New Book, or Import. |
+| 15 | A menu bar on the Mac and, beyond the proposal, on iPad. Tauri has no menus on iPadOS, so that part is native code which compiles but has not been run. Background, fonts, text colour and line spacing are only in the toolbar. |
+| 16 | The Mac title bar is merged into the app's bar, and the window is named after the book. It compiles for macOS but has not been seen there. |
+| 17 | Deleting a spread and removing photos from a book or album happen at once, with an Undo button for ten seconds. Books and albums still ask. |
+| 18 | As proposed, and also: failures say what to do instead of showing system messages. The agent interface and the files keep the word "project". |
+| 19 | Two fingers, or a trackpad pinch, zoom the page around the fingers, and two fingers pan it. In a crop the pinch zooms the photo. |
+| 20 | Plain grey buttons without borders, tools without a background until used, menus with ticks and shortcuts, one kind of shadow, and a toggle button for Guides. The sort and font pop-ups open the system's own menu. |
 
 **How it was checked.** The real UI ran in Chromium with Tauri's native calls
 stubbed as they behave on iPadOS, at 1180 × 820 and 820 × 1180, light and dark.
@@ -203,7 +212,7 @@ menus, the Guides checkbox and the bordered buttons read as a web page.
 imitate Liquid Glass in CSS: an approximation tends to look worse than a plain,
 consistent style.
 
-## Suggested order
+## Suggested order (as proposed)
 
 1. **Working on iPad:** 1–6. Self-contained, with little visual change.
 2. **Touch and accessibility:** 7, 8, 10, 11.

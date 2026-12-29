@@ -16,11 +16,11 @@ the app's data, so changes show up live in the editor. See
 
 ## Features
 
-* **Projects and albums.** Photos are copied into the app's library
+* **Books and albums.** Photos are copied into the app's library
   (thumbnails and previews are generated, EXIF orientation is applied, HEIC is
-  converted on macOS and iPadOS). Albums group photos; a project's photo tray can pull in
+  converted on macOS and iPadOS). Albums group photos; a book's photo tray can pull in
   whole albums or individual photos.
-* **New project dialog.** Choose Blurb (size, cover, paper; page limits shown)
+* **New Book.** Choose Blurb (size, cover, paper; page limits shown)
   or DIY (any trim size, presets, bleed, optional wrap cover), and pre-select
   an album.
 * **Editor.**
@@ -33,9 +33,16 @@ the app's data, so changes show up live in the editor. See
     double-click to reset). The buttons at either end of the top bar hide
     and show them. Widths and visibility are remembered separately for wide
     and for portrait or narrow windows.
-  * **Select** in the photo column removes several photos at once.
   * Drag photos (mouse or touch) onto a template space, or onto empty paper to
     create a new frame.
+  * **Select** in the photo column (or ⌘-click and Shift-click) chooses several
+    photos to drag, place or remove together. They go into the empty frames
+    first; a blank page gets a layout with as many frames. What doesn't fit
+    stays selected.
+  * One row of tools above the page follows what is selected: the spread, a
+    photo, a text box or a crop. What doesn't fit is in its More (…) menu.
+  * Pinch to zoom the page, on the screen or a trackpad, and pan it with two
+    fingers. In a crop, pinching zooms the photo.
   * Template spaces and text boxes can be moved, resized and rotated, with
     or without a photo. While dragging, items snap gently to page edges,
     centres, margins, the gutter and other items, and the line they snap to
@@ -49,20 +56,45 @@ the app's data, so changes show up live in the editor. See
     put.
   * Layout templates for single pages and whole spreads; changing a layout
     carries the existing photos over. The layout dialog sets the edge margin
-    and gap between photos, which are remembered as your default. Background colours, autofill, low-
-    resolution warnings, safe-area and trim guides, undo/redo.
+    and gap between photos, which are remembered as your default. Background
+    colours, autofill, low-resolution warnings, safe-area and trim guides,
+    undo/redo. Deleting a spread or removing photos asks nothing and can be
+    undone; deleting a book or an album asks first.
   * Spread navigator: jump to a spread, add (with a template), duplicate,
     delete, and drag to reorder. The grid button opens a full-screen view
     where spreads are dragged by their edge and single pages by the page
     itself. By touch, swipe to scroll and hold to pick up.
   * Backgrounds per spread or per page. Page numbering follows real books: page 1 is
     a right-hand page and the last page is a left-hand page.
-* **Output** (upper right): Blurb cover/paper choice with live cover and spine
+* **Export** (upper right): Blurb cover/paper choice with live cover and spine
   dimensions and page-count checks; DIY imposition, sheets per signature,
   paper size, crop/bleed/fold marks, sheet labels, bleed, resolution
   (default 300 dpi) and duplex flip. On iPad the PDFs are saved in the Files
   app under On My iPad › Yearbook, in a folder per book, and can be shared
-  from the Output panel.
+  from the Export panel.
+* **Menu bar and keyboard**, on the Mac and on iPad: see below.
+
+### Keyboard shortcuts
+
+These are in the menus too. On other systems, Ctrl takes the place of ⌘.
+
+| Keys | What |
+| --- | --- |
+| ⌘N, ⇧⌘N | New book, add a spread |
+| ⇧⌘I, ⇧⌘E | Import photos, export |
+| ⌘Z, ⇧⌘Z | Undo, redo |
+| ⌘D, Delete | Duplicate or delete the selected frame |
+| ⌘B, ⌘I | Bold, italic |
+| ⇧⌘F, ⇧⌘B | Bring to front, send to back; with ⌥, one step |
+| ⇧⌘L | Change the layout |
+| ⌥⌘↑, ⌥⌘↓ | Move the spread earlier or later |
+| ⌘+, ⌘−, ⌘0 | Zoom in, zoom out, fit the page |
+| ⌘;, ⌃⌘S | Guides, photo column |
+
+Without ⌘: ← and → go through the spreads, or move the selected frame (with
+Shift, further). Tab reaches every frame; Return selects it, and Return again
+crops the photo or edits the text. Escape leaves a crop, closes what is open or
+deselects. In Arrange Spreads, ⌥← and ⌥→ move the spread that has focus.
 
 ## Repository layout
 
@@ -147,6 +179,18 @@ Also check what a browser cannot show: exporting puts a folder with the book's
 name in Files › On My iPad › Yearbook; Share… opens the share sheet next to the
 button; and in the photo column, the spread navigator and the arrange view, a
 swipe scrolls while touch and hold picks an item up.
+
+The menu bar (iPadOS 26, or hold ⌘ with a keyboard on earlier versions) is
+native code that has only been compiled so far (`src-tauri/src/ios_menu.rs`).
+Check that File, Edit, Format, View, Arrange and Spread hold the app's commands;
+that Undo is on after a change and undoes one step at a time; that a shortcut
+acts once, not twice; and that the text field and its keyboard come up when a
+text box is double-tapped. Pinching the page should keep what is between the
+fingers in place.
+
+On a Mac, check that the window buttons sit centred in the top bar on every
+screen, that dragging a bar moves the window while its buttons still work, and
+that the bar's space for the window buttons goes in full screen.
 
 ## Data
 

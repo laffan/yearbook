@@ -100,7 +100,7 @@ applied atomically. Field names are camelCase:
 | `updateText` | `frameId` plus any of `text`, `font`, `bold`, `italic`, `size`, `color`, `align`, `lineHeight` |
 | `movePage` | `from`, `to` (1-based page numbers; pages in between shift and swap sides, full-bleed photos re-bleed on the new outside edge) |
 | `swapPhotos` | `a`, `b` (frame ids) |
-| `clearFrame` / `deleteFrame` | `frameId` |
+| `clearFrame` / `deleteFrame` / `duplicateFrame` | `frameId` |
 | `arrangeFrame` | `frameId`, `to` (`front`/`back`/`forward`/`backward`) |
 | `setBackground` | `spreadId`, `color?` (`#rrggbb`), `side?` (`left`/`right` for one page) |
 | `addPhotos` / `removePhotos` | `photoIds` (project tray) |
@@ -132,12 +132,27 @@ yearbook export pr_x --target diy --out ~/Desktop/book
 * Tauri shell: `src-tauri`. UI: `src/` (React + TypeScript, `npm run
   typecheck`). Geometry maths is mirrored in `src/lib/geometry.ts` and
   `crates/yearbook-core/src/placement.rs` — change both together.
-* In the UI, ask before destructive actions with `confirmAction` (never
-  `window.confirm`, which Tauri makes async and so always truthy), import
+* A new command goes in `src/lib/commands.ts`, once: the menu bar (Mac and
+  iPad), the keyboard and the toolbars all run it from there. What it does to
+  the book goes in `src/lib/actions.ts`. The iPad's menu bar is built by
+  `src-tauri/src/ios_menu.rs`, the Mac's by `src/lib/menuBar.ts`.
+* The row above the page never changes height: give `ToolRow` a list of tools,
+  each with a form for its More menu. Dialogs of the editor open through
+  `openDialog` in the store.
+* In the UI, don't ask before anything Undo can restore: do it and call
+  `toastUndo`. Ask before the rest with `confirmAction` (never
+  `window.confirm`, which Tauri makes async and so always truthy). Import
   through `runImport`, and size bars with the `--safe-*` CSS variables.
 * Anything that opens over the page uses `Modal`, `Popover` or `PopoverButton`
-  (`components/ui.tsx`), or calls `useLayer`; that is what makes Escape close
-  it and keeps editor shortcuts from acting on the page behind it.
+  (`components/ui.tsx`), or calls `useLayer` with a `ref` to an element that has
+  `data-layer` and `tabIndex={-1}`. That is what makes Escape close it, keeps
+  Tab inside, puts focus back afterwards, and keeps editor shortcuts from acting
+  on the page behind it.
+* Everything pressed is a real `button`, or has a role, a name and a key. Show
+  failures with `explain` (`lib/errors.ts`), which leaves out paths. In the
+  interface a project is a "book".
+* Two fingers and trackpad pinches are handled in `lib/canvasZoom.ts`; gestures
+  of one finger start only from primary pointers.
 * Drags of list items go through `beginDrag` and `dragSurface` (`lib/drag.ts`),
   so that a swipe scrolls and touch and hold picks up. iPad-only sizes are CSS
   under `.ipad`. For coloured text use `--accent-text`, not `--accent`.
