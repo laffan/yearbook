@@ -149,6 +149,9 @@ pub enum Op {
     SwapPhotos { a: String, b: String },
     ClearFrame { frame_id: String },
     DeleteFrame { frame_id: String },
+    /// Copy a frame, with its photo and crop or its text, a little lower and
+    /// to the right on the same spread.
+    DuplicateFrame { frame_id: String },
     ArrangeFrame { frame_id: String, to: Arrange },
     /// Set the background of a whole spread, or of one page with `side`.
     SetBackground {
@@ -204,7 +207,7 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
         Op::AddSpread { index, after, spread_template, left_template, right_template, photo_ids } => {
             let n = p.spreads.len();
             if n < 2 {
-                return Err(Error::invalid("project needs at least two spreads"));
+                return Err(Error::invalid("a book needs at least two spreads"));
             }
             let mut at = match (index, after) {
                 (Some(i), _) => *i,
@@ -403,6 +406,20 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
             }
             Err(Error::not_found("frame", frame_id))
         }
+        Op::DuplicateFrame { frame_id } => {
+            for s in p.all_spreads_mut() {
+                if let Some(i) = s.frames.iter().position(|f| &f.id == frame_id) {
+                    let mut copy = s.frames[i].clone();
+                    copy.id = new_id("f");
+                    copy.x += 18.0;
+                    copy.y += 18.0;
+                    let id = copy.id.clone();
+                    s.frames.push(copy);
+                    return Ok(json!({ "frameId": id }));
+                }
+            }
+            Err(Error::not_found("frame", frame_id))
+        }
         Op::ArrangeFrame { frame_id, to } => {
             for s in p.all_spreads_mut() {
                 if let Some(i) = s.frames.iter().position(|f| &f.id == frame_id) {
@@ -496,7 +513,7 @@ pub fn apply(p: &mut Project, lib: &Library, op: &Op) -> Result<Value> {
                 .format
                 .blurb
                 .as_mut()
-                .ok_or_else(|| Error::invalid("not a Blurb project"))?;
+                .ok_or_else(|| Error::invalid("this is not a Blurb book"))?;
             let product = crate::blurb::product(&b.product)
                 .ok_or_else(|| Error::not_found("blurb product", &b.product))?;
             if let Some(c) = cover {
@@ -628,7 +645,7 @@ pub fn is_hex_color(c: &str) -> bool {
 /// Trim and bleed boxes a template should fill for the given target.
 pub fn template_boxes(p: &Project, spread_id: &str, side: TemplateSide, scope: Scope) -> Result<(Rect, Rect)> {
     if p.is_cover(spread_id) {
-        let g = layout::cover_geometry(p).ok_or_else(|| Error::invalid("project has no cover"))?;
+        let g = layout::cover_geometry(p).ok_or_else(|| Error::invalid("this book has no cover"))?;
         let b = g.bleed;
         return Ok(match (scope, side) {
             (Scope::Spread, _) | (_, TemplateSide::Spread) => (g.trim(), g.bleed_rect()),
@@ -678,7 +695,7 @@ fn apply_template(
     let range: (f64, f64) = if side == TemplateSide::Spread {
         (f64::NEG_INFINITY, f64::INFINITY)
     } else if p.is_cover(spread_id) {
-        let g = layout::cover_geometry(p).ok_or_else(|| Error::invalid("project has no cover"))?;
+        let g = layout::cover_geometry(p).ok_or_else(|| Error::invalid("this book has no cover"))?;
         match side {
             TemplateSide::Left | TemplateSide::Back => (f64::NEG_INFINITY, g.spine.x),
             _ => (g.spine.right(), f64::INFINITY),
@@ -1104,6 +1121,31 @@ mod tests {
         assert!(p.used_photo_ids().is_empty());
         apply(&mut p, &lib, &Op::DeleteFrame { frame_id: fid }).unwrap();
         assert!(p.spreads[2].frames.is_empty());
+    }
+
+    #[test]
+    fn duplicating_a_frame_copies_its_contents() {
+        let lib = lib_with(1);
+        let mut p = diy(&lib);
+        let sid = p.spreads[2].id.clone();
+        let r = apply(&mut p, &lib, &Op::AddFrame {
+            spread_id: sid,
+            x: 10.0,
+            y: 20.0,
+            w: 100.0,
+            h: 80.0,
+            rotation: Some(5.0),
+            photo_id: Some("ph_0".into()),
+        })
+        .unwrap();
+        let fid = r["frameId"].as_str().unwrap().to_string();
+        p.frame_mut(&fid).unwrap().crop.zoom = 2.0;
+        let r = apply(&mut p, &lib, &Op::DuplicateFrame { frame_id: fid.clone() }).unwrap();
+        let copy = p.frame(r["frameId"].as_str().unwrap()).unwrap().1.clone();
+        assert_ne!(copy.id, fid);
+        assert_eq!((copy.x, copy.y, copy.w, copy.h, copy.rotation), (28.0, 38.0, 100.0, 80.0, 5.0));
+        assert_eq!((copy.photo_id.as_deref(), copy.crop.zoom), (Some("ph_0"), 2.0));
+        assert_eq!(p.spreads[2].frames.last().unwrap().id, copy.id, "on top of the original");
     }
 
     #[test]

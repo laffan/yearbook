@@ -652,7 +652,7 @@ fn interior_regions(project: &Project) -> Vec<Region<'_>> {
 pub fn blurb_issues(project: &Project) -> Vec<String> {
     let mut v = vec![];
     let Some(b) = &project.format.blurb else {
-        v.push("Project is not set up for Blurb".into());
+        v.push("This book is not set up for Blurb".into());
         return v;
     };
     let Some(prod) = crate::blurb::product(&b.product) else {

@@ -47,6 +47,8 @@ pub struct ImportReport {
 #[serde(rename_all = "camelCase")]
 pub struct ImportError {
     pub path: String,
+    /// `io`, `image` or `error` (see `Error::code`).
+    pub code: &'static str,
     pub message: String,
 }
 
@@ -179,6 +181,7 @@ impl Store {
                 Ok(Err(existing)) => Outcome::Existing(existing),
                 Err(e) => Outcome::Failed(ImportError {
                     path: path.display().to_string(),
+                    code: e.code,
                     message: e.message,
                 }),
             })
