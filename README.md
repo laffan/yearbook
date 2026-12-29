@@ -151,17 +151,19 @@ npm run tauri build
 
 ### iPad
 
-The Rust core and UI are written to run on iOS (pointer events with touch
-support, `mobile_entry_point`, no desktop-only dependencies in the core). The
-Xcode project is generated on a Mac:
+On a Mac with full Xcode, Node.js 24+ and pnpm, install the dependencies
+and generate the Xcode project once per checkout.
 
 ```bash
-npm run tauri ios init
+pnpm install --frozen-lockfile
+pnpm tauri ios init
 ```
 
-```bash
-npm run tauri ios dev
-```
+Pair the iPad in Xcode, enable Developer Mode, and unlock it on the same
+Wi-Fi network as the Mac. Run `pnpm deploy:ipad` to build, sign, install,
+and verify Yearbook. If multiple iPads are paired, select one with
+`pnpm deploy:ipad --device "iPad name"`. For live development, run
+`pnpm tauri ios dev`.
 
 iPadOS settings that are not in the web UI live in `src-tauri/Info.ios.plist`
 (merged into the generated Xcode project's Info.plist) and
